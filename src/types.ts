@@ -843,24 +843,52 @@ export interface GatewayKnowledgeBase {
 }
 
 /**
- * A knowledge base's access, as the gateway reports it: `{ kind: "public" }` (anyone may read it with no
- * sign-in), `{ kind: "private" }`, or a kind this version of core does not know. The kind is matched exactly
- * (`"public"` and `"private"`, lower case); anything else, including `"Public"`, is `unknown`, which must be
- * treated as private. `rawKind` is the kind as sent (`null` when it was not a string) and `raw` the whole value.
- * A kind that carries a permission object may follow, which is why this is a union and not a boolean.
+ * A knowledge base's access, as the gateway reports it. Who may read it:
+ * - `{ kind: "public" }`: anyone, with no sign-in.
+ * - `{ kind: "private" }`: any signed-in user the gateway admits to global knowledge bases.
+ * - `{ kind: "fleet-supers" }` (web-global contract 6.26.0): fleet supers only, that is supers who are enabled and
+ *   not restricted to a reseller.
+ * - `{ kind: "supers" }` (web-global contract 6.26.0): fleet supers and reseller supers (enabled supers, restricted
+ *   to a reseller or not).
+ * - `unknown`: a kind this version of core does not know.
+ *
+ * The kind is matched exactly (`"public"`, `"private"`, `"fleet-supers"`, `"supers"`, lower case, and no member
+ * but `kind`); anything else, including `"Public"`, `"Supers"` or `"fleet_supers"`, is `unknown`, which must never
+ * be treated as more open than the most closed kind: never public, and not readable by anyone in particular.
+ * Only `public` is readable signed out; `fleet-supers` and `supers` are internal and never public. `rawKind` is the
+ * kind as sent (`null` when it was not a string) and `raw` the whole value. A kind that carries a permission
+ * object may follow, which is why this is a union and not a boolean.
  * @lastreviewed null
  */
 export type GatewayKnowledgeBaseAccess =
   | { kind: "public" }
   | { kind: "private" }
+  | { kind: "fleet-supers" }
+  | { kind: "supers" }
   | { kind: "unknown"; rawKind: string | null; raw: JsonValue };
 
 /**
- * An access a caller may set: public or private. An `unknown` access read from the gateway is never accepted
- * here, so it can never be sent back.
+ * An access a caller may set: `public`, `private`, `fleet-supers` or `supers` (see
+ * {@link GatewayKnowledgeBaseAccess} for who may read each). An `unknown` access read from the gateway is never
+ * accepted here, so it can never be sent back.
+ *
+ * Do not set `fleet-supers` or `supers` on any knowledge base until every gateway enforces them (web-global
+ * CU-1k5g91btrrn deployed, contract 6.26.0). An older gateway refuses them, or worse, lets any signed-in user read
+ * a kind it does not know.
  * @lastreviewed null
  */
-export type GatewayKnowledgeBaseAccessInput = { kind: "public" } | { kind: "private" };
+export type GatewayKnowledgeBaseAccessInput =
+  | { kind: "public" }
+  | { kind: "private" }
+  | { kind: "fleet-supers" }
+  | { kind: "supers" };
+
+/**
+ * The kinds of {@link GatewayKnowledgeBaseAccessInput}: every access kind this version of core knows, exactly as
+ * sent on the wire.
+ * @lastreviewed null
+ */
+export type GatewayKnowledgeBaseAccessKind = GatewayKnowledgeBaseAccessInput["kind"];
 
 /**
  * A global knowledge base as the admin routes (`POST`, `GET /{id}`, `PATCH /{id}`) describe it.
