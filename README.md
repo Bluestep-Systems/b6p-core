@@ -298,12 +298,14 @@ caller's **own** tokens. Every call needs the `tokens:self` scope on the stored 
 (`GatewayScopeError` with `scope: "tokens:self"` otherwise); nothing addresses another user.
 
 ```typescript
-const tokens = await core.gateway.tokens.list(); // [{ id, alias, scopes, createdAt (null for old tokens), expiresAt, lastUsedAt (approximate), current, neverExpires, expired }] - expired tokens are listed too
+const tokens = await core.gateway.tokens.list(); // [{ id, alias, scopes, createdAt (null for old tokens), expiresAt, lastUsedAt (approximate), current, refreshable, neverExpires, expired }] - expired tokens are listed too
 const minted = await core.gateway.tokens.create({ alias: "ci", scopes: ["kb:read"] }); // 90 days by default
 minted.expiryCapped; // null, or { cappedTo, requested: "90d" } when the 90-day default was cut to the stored token's own expiry
 minted.token; // the b6pt_ secret, shown this once; expiresAt: null mints one that never expires (neverExpires: true)
 await core.gateway.tokens.revoke("ci"); // id or alias → { id, alias, revokedCurrent }
 await core.gateway.tokens.rotate("laptop"); // → { replaced, token, rotatedCurrent }
+await core.gateway.tokens.rotate("ci", { days: 90 }); // a refreshable token only: the replacement expires 90 days from now
+await core.gateway.tokens.setRefreshable("ci", true); // → { id, alias, refreshable, was, current }
 ```
 
 - An id or alias is trimmed and resolved through `list()` first: no match is `GatewayNotFoundError`,
@@ -350,7 +352,24 @@ await core.gateway.tokens.rotate("laptop"); // → { replaced, token, rotatedCur
   retry is unanswered too, or is refused `401`/`404` while rotating the stored token (the first
   attempt most likely rotated and so revoked it); the store is then left untouched. A create is
   never retried. A rotated token keeps its absolute end date; an expired one cannot be rotated
-  (`GatewayInvalidRequestError`).
+  (`GatewayTokenExpiredError`, a `GatewayInvalidRequestError`, from `400 invalid-request` reason
+  `token-expired`).
+- **Refreshable tokens.** A listed token's `refreshable` says whether its rotation may set a new
+  expiry (a gateway that predates refreshable tokens leaves it out, read as `false`).
+  `rotate(idOrAlias, { days })` takes a whole number of days from 1 to `Gateway.MAX_REFRESH_DAYS` (365;
+  anything else is `GatewayInvalidArgumentError`, unsent; `Gateway.REFRESH_DAYS` lists the usual
+  choices, 30/60/90/180/365, for a consumer to offer) and sends `expiresAt` that many days from now, the
+  same instant on the retry. For a token the list says is not refreshable it throws
+  `GatewayTokenNotRefreshableError` (a `GatewayNotPermittedError`, reason `not-refreshable`) before
+  sending, and the gateway's own `403 not-permitted` reason `not-refreshable` is the same error.
+  `setRefreshable(idOrAlias, on)` is `PATCH /api/v1/tokens/{id}` `{ refreshable }`; a `tokens:self`
+  token may turn the flag on and off for any of the caller's tokens, itself included. `was` is the
+  flag as the list gave it just before. A `404` there (the token was just listed) most likely means
+  the gateway predates refreshable tokens when it is bare, and that the token was revoked or rotated
+  meanwhile when it carries a `not-found` code; the message says which. A new expiry past the gateway's
+  365-day cap (by its clock, with 5 minutes' grace: `days` is computed from this machine's) is `GatewayTokenExpiryTooFarError`
+  (reason `expiry-too-far`). Mint and rotate results carry `refreshable` too. The routes are web-global
+  contract 6.24.0 (CU-1k5g91btqvr).
 - **Revoking the stored token** is allowed. The result says `revokedCurrent: true` and the stored
   (now dead) token is left in place; what to do next is the consumer's call.
 - Core never logs a secret or puts one in an error message. Warning about a token that never

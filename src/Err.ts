@@ -930,7 +930,7 @@ export namespace Err {
   export class GatewayNotPermittedError extends GatewayError {
     /**
      * The `reason` the response body gave (`expiry-exceeds-presenting`, `restricted-mints-disabled`,
-     * `rewrite-not-permitted`, or a
+     * `rewrite-not-permitted`, `not-refreshable`, `expiry-too-far`, or a
      * value this version does not know), or `null` when it gave none.
      * @lastreviewed null
      */
@@ -1012,6 +1012,33 @@ export namespace Err {
   }
 
   /**
+   * `403 not-permitted` with reason `not-refreshable` on a token rotate that asked for a new expiry:
+   * only a refreshable token's rotation may set one. Also thrown before anything is sent when the
+   * caller's token list says the token is not refreshable (a gateway that predates refreshable
+   * tokens lists none as refreshable). Nothing was rotated.
+   * @lastreviewed null
+   */
+  export class GatewayTokenNotRefreshableError extends GatewayNotPermittedError {
+    constructor(message: string) {
+      super(message, "not-permitted", "not-refreshable");
+      this.name = "GatewayTokenNotRefreshableError";
+    }
+  }
+
+  /**
+   * `403 not-permitted` with reason `expiry-too-far` on a refreshable token's rotate: the new expiry is
+   * more than 365 days on by the gateway's clock, which allows 5 minutes' grace (b6p computes it from
+   * this machine's clock, so a clock running more than that ahead can cause it). Nothing was rotated.
+   * @lastreviewed null
+   */
+  export class GatewayTokenExpiryTooFarError extends GatewayNotPermittedError {
+    constructor(message: string) {
+      super(message, "not-permitted", "expiry-too-far");
+      this.name = "GatewayTokenExpiryTooFarError";
+    }
+  }
+
+  /**
    * `404`: the target does not exist, or exists but is not visible to this user. The gateway
    * deliberately does not say which.
    * @lastreviewed null
@@ -1033,6 +1060,18 @@ export namespace Err {
     constructor(message: string, code: string | null) {
       super(message, 400, code);
       this.name = "GatewayInvalidRequestError";
+    }
+  }
+
+  /**
+   * `400 invalid-request` with reason `token-expired`: the token has expired, so it cannot be rotated
+   * (refreshable or not). Nothing was rotated.
+   * @lastreviewed null
+   */
+  export class GatewayTokenExpiredError extends GatewayInvalidRequestError {
+    constructor(message: string, code: string | null) {
+      super(message, code);
+      this.name = "GatewayTokenExpiredError";
     }
   }
 

@@ -1099,6 +1099,12 @@ export interface GatewayTokenRecord {
    * @lastreviewed null
    */
   current: boolean;
+  /**
+   * Whether a rotation of this token may set a new expiry. A gateway that predates refreshable
+   * tokens leaves it out, which core reads as `false`.
+   * @lastreviewed null
+   */
+  refreshable: boolean;
 }
 
 /**
@@ -1203,6 +1209,12 @@ export interface GatewayMintedTokenBody {
    * @lastreviewed null
    */
   expiresAt: string | null;
+  /**
+   * Whether a rotation of the token may set a new expiry. Left out by a gateway that predates
+   * refreshable tokens.
+   * @lastreviewed null
+   */
+  refreshable?: boolean;
 }
 
 /**
@@ -1210,6 +1222,11 @@ export interface GatewayMintedTokenBody {
  * @lastreviewed null
  */
 export interface GatewayMintedToken extends GatewayMintedTokenBody {
+  /**
+   * Whether a rotation of the token may set a new expiry; `false` when the gateway left it out.
+   * @lastreviewed null
+   */
+  refreshable: boolean;
   /**
    * `true` when {@link GatewayMintedTokenBody.expiresAt} is `null`.
    * @lastreviewed null
@@ -1243,7 +1260,8 @@ export interface GatewayTokenRotateResult {
    */
   replaced: { id: string; alias: string };
   /**
-   * Its replacement: same alias, scopes and absolute end date (`expiresAt`), with a new secret.
+   * Its replacement: same alias and scopes, with a new secret, and the same absolute end date
+   * (`expiresAt`) unless a refreshable token's rotation asked for new `days`.
    * @lastreviewed null
    */
   token: GatewayMintedToken;
@@ -1253,6 +1271,46 @@ export interface GatewayTokenRotateResult {
    * @lastreviewed null
    */
   rotatedCurrent: boolean;
+}
+
+/**
+ * Options for `core.gateway.tokens.rotate()`.
+ * @lastreviewed null
+ */
+export interface GatewayTokenRotateOptions {
+  /**
+   * Give the replacement a new expiry this many days from now: a whole number from 1 to
+   * `Gateway.MAX_REFRESH_DAYS` (365). Only for a refreshable token: for any
+   * other, `rotate()` throws `Err.GatewayTokenNotRefreshableError`. Left out, the replacement keeps
+   * the rotated token's absolute end date.
+   * @lastreviewed null
+   */
+  days?: number;
+}
+
+/**
+ * Result of `core.gateway.tokens.setRefreshable()`.
+ * @lastreviewed null
+ */
+export interface GatewayTokenRefreshableResult {
+  id: string;
+  alias: string;
+  /**
+   * The flag as the gateway now holds it.
+   * @lastreviewed null
+   */
+  refreshable: boolean;
+  /**
+   * The flag as the caller's token list gave it just before the change; equal to
+   * {@link refreshable} when nothing changed.
+   * @lastreviewed null
+   */
+  was: boolean;
+  /**
+   * Whether this is the token b6p has stored.
+   * @lastreviewed null
+   */
+  current: boolean;
 }
 
 // ─── Schema apply (core.schema) ──────────────────────────────────────

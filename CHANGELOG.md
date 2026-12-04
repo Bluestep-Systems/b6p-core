@@ -7,6 +7,29 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Refreshable tokens on `core.gateway.tokens`** (ClickUp CU-1k5g91btqvt; the gateway routes are web-global's,
+  CU-1k5g91btqvr). `rotate(idOrAlias, { days })` gives a refreshable token's replacement a new expiry that many
+  days from now (a whole number from 1 to `Gateway.MAX_REFRESH_DAYS`, 365; `Gateway.REFRESH_DAYS` lists the usual
+  choices, 30/60/90/180/365), sent as `expiresAt` on the same idempotent,
+  once-retried request; without `days` the end date is kept, as before. `setRefreshable(idOrAlias, on)` turns a
+  token's `refreshable` flag on or off (`PATCH /api/v1/tokens/{id}`) and returns
+  `GatewayTokenRefreshableResult` (`refreshable`, `was`, `current`). New typed errors:
+  `Err.GatewayTokenNotRefreshableError` (`403 not-permitted` reason `not-refreshable`, also thrown unsent when the
+  list says the token is not refreshable) and `Err.GatewayTokenExpiredError` (`400 invalid-request` reason
+  `token-expired`, a `GatewayInvalidRequestError`) and `Err.GatewayTokenExpiryTooFarError` (`403 not-permitted`
+  reason `expiry-too-far`: past the 365-day cap by the gateway's clock). Needs web-global contract 6.24.0.
+  `FakeGateway` serves all of it (`refreshableServed` simulates a
+  gateway without them).
+
+### Changed
+
+- **`GatewayTokenSummary` (and `GatewayTokenRecord`) and `GatewayMintedToken` (so `create` and `rotate` results)
+  gain `refreshable: boolean`.** A gateway that leaves it out
+  gets `false`; a non-boolean makes the entry malformed. Code that builds a `GatewayTokenRecord` itself must now
+  give it.
+
 ## [1.5.0] - 2026-11-20
 
 ### Added

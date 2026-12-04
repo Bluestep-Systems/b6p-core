@@ -39,6 +39,21 @@ export namespace Gateway {
   export const GIT_IDLE_TIMEOUT_MS = 60_000;
 
   /**
+   * The most days from the moment of rotation a refreshable token's rotation may set
+   * (`core.gateway.tokens.rotate(idOrAlias, { days })` takes a whole number from 1 to this). The
+   * gateway's own cap, by its clock.
+   * @lastreviewed null
+   */
+  export const MAX_REFRESH_DAYS = 365;
+
+  /**
+   * The lifetimes a consumer offers as choices for a refreshed token (the web GUI's). Suggestions
+   * only: any whole number of days up to {@link MAX_REFRESH_DAYS} is accepted.
+   * @lastreviewed null
+   */
+  export const REFRESH_DAYS = [30, 60, 90, 180, 365] as const;
+
+  /**
    * Request headers specific to the gateway contract.
    * @lastreviewed null
    */
