@@ -370,7 +370,8 @@ await core.gateway.tokens.create({ alias: "ci", scopes: ["kb:read"], refreshable
   meanwhile when it carries a `not-found` code; the message says which. A new expiry past the gateway's
   365-day cap (by its clock, with 5 minutes' grace: `days` is computed from this machine's) is `GatewayTokenExpiryTooFarError`
   (reason `expiry-too-far`). Turning the flag on (or rotating) through a token that does not hold every
-  scope of the target is `GatewayTokenScopeNotCoveredError` (`403 not-permitted` reason `scope-escalation`);
+  scope of the target is `GatewayTokenScopeNotCoveredError` (`403 scope-escalation`, a
+  `GatewayScopeEscalationError`; `scope` is the first scope it lacks);
   turning it off is never refused that way. A gateway whose web-global predates 6.24.0 lists no
   `refreshable` at all (and would answer the new calls `503 registry-unavailable`), so a refreshable
   mint, `rotate` with `days` and `setRefreshable` there throw `GatewayRefreshableUnsupportedError`

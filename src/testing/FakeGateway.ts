@@ -1075,10 +1075,11 @@ export class FakeGateway {
         sendJson(res, 400, { error: "invalid-request", message: "refreshable must be true or false." });
         return;
       }
-      if (request.refreshable && target.scopes.some((s) => !caller.scopes.includes(s))) {
+      const lacking = target.scopes.find((s) => !caller.scopes.includes(s));
+      if (request.refreshable && lacking !== undefined) {
         sendJson(res, 403, {
-          error: "not-permitted",
-          reason: "scope-escalation",
+          error: "scope-escalation",
+          scope: lacking,
           message: "The presenting token does not cover the target's scopes.",
         });
         return;

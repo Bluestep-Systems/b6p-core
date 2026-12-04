@@ -1445,25 +1445,35 @@ test("refreshable: a web-global before 6.24.0 (no refreshable in the list) → G
   });
 });
 
-test("refreshable: 403 not-permitted reason scope-escalation on turning it on → GatewayTokenScopeNotCoveredError; off still works", async () => {
+test("refreshable: 403 scope-escalation on turning it on → GatewayTokenScopeNotCoveredError naming the scope; off still works", async () => {
   await withCore(async (fake, core) => {
     fake.grantToken("b6pt_wider_scope", [Gateway.Scopes.REGISTRY_PUSH], { id: "tok_wide", alias: "wide" });
     const error = await rejectsWith(core.gateway.tokens.setRefreshable("wide", true), Err.GatewayTokenScopeNotCoveredError);
-    assert.ok(error instanceof Err.GatewayNotPermittedError);
-    assert.strictEqual(error.reason, "scope-escalation");
+    assert.ok(error instanceof Err.GatewayScopeEscalationError);
+    assert.strictEqual(error.code, "scope-escalation");
+    assert.strictEqual(error.scope, Gateway.Scopes.REGISTRY_PUSH);
     assert.match(error.message, /"wide"/);
+    assert.match(error.message, /registry:push/);
     assert.strictEqual(fake.issuedTokens().find((t) => t.id === "tok_wide").refreshable, false);
     const off = await core.gateway.tokens.setRefreshable("wide", false);
     assert.strictEqual(off.refreshable, false);
   });
 });
 
-test("refreshable: 403 not-permitted reason scope-escalation on a rotate → GatewayTokenScopeNotCoveredError", async () => {
+test("refreshable: 403 scope-escalation on a rotate → GatewayTokenScopeNotCoveredError; on a mint it stays GatewayScopeEscalationError", async () => {
   await withCore(async (fake, core) => {
     fake.grantToken("b6pt_wider_rot", [Gateway.Scopes.REGISTRY_PUSH], { id: "tok_wide", alias: "wide" });
-    fake.failNext({ method: "POST", status: 403, body: { error: "not-permitted", reason: "scope-escalation", message: "m" } });
-    await rejectsWith(core.gateway.tokens.rotate("wide"), Err.GatewayTokenScopeNotCoveredError);
+    fake.failNext({ method: "POST", status: 403, body: { error: "scope-escalation", scope: "registry:push", message: "m" } });
+    const rotate = await rejectsWith(core.gateway.tokens.rotate("wide"), Err.GatewayTokenScopeNotCoveredError);
+    assert.strictEqual(rotate.scope, "registry:push");
     assert.strictEqual(fake.rotations, 0);
+    fake.failNext({ method: "POST", status: 403, body: { error: "scope-escalation", scope: "registry:push", message: "m" } });
+    const mint = await rejectsWith(
+      core.gateway.tokens.create({ alias: "x", scopes: [Gateway.Scopes.REGISTRY_PUSH] }),
+      Err.GatewayScopeEscalationError
+    );
+    assert.ok(!(mint instanceof Err.GatewayTokenScopeNotCoveredError), "a mint keeps the plain error");
+    assert.strictEqual(mint.scope, "registry:push");
   });
 });
 

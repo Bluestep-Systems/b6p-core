@@ -255,7 +255,8 @@ export function gatewayErrorFor(status: number, bodyText: string, what: string, 
       }
       if (code === "scope-escalation") {
         return new Err.GatewayScopeEscalationError(
-          msg("a new token's scopes may not exceed those of the token making the request")
+          msg("a new token's scopes may not exceed those of the token making the request"),
+          body.scope !== undefined && /^[a-z0-9:_-]{1,64}$/.test(body.scope) ? body.scope : null
         );
       }
       return new Err.GatewayNotPermittedError(

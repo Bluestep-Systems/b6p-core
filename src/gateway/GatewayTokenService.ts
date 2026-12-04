@@ -260,7 +260,14 @@ export class GatewayTokenService {
               headers: { [Gateway.Headers.IDEMPOTENCY_KEY]: idempotencyKey },
               ...(expiresAt === undefined ? {} : { body: { expiresAt } }),
             })
-            .catch(explainMintRefusal(expiresAt)),
+            .catch(explainMintRefusal(expiresAt))
+            .catch((error: unknown) => {
+              // On a rotation, scope-escalation is about the token being rotated, not a new token's scopes.
+              if (error instanceof Err.GatewayScopeEscalationError) {
+                throw scopeNotCovered(what, target.alias, error.scope, "rotate it");
+              }
+              throw error;
+            }),
         what,
         target,
         this.ctx.logger
@@ -351,14 +358,8 @@ export class GatewayTokenService {
       const answer = await seq.request(Http.Methods.PATCH, path, { body: { refreshable } }).catch((error: unknown) => {
         // The token was just listed. A gateway serving the route answers a missing token with a coded
         // 404 (`not-found`); a bare 404 means the route itself is not served.
-        if (
-          error instanceof Err.GatewayNotPermittedError &&
-          error.code === "not-permitted" &&
-          error.reason === "scope-escalation"
-        ) {
-          throw new Err.GatewayTokenScopeNotCoveredError(
-            `${what}: the token making the request does not hold every scope of the token "${target.alias}", so it may not make it refreshable (403 not-permitted)`
-          );
+        if (error instanceof Err.GatewayScopeEscalationError) {
+          throw scopeNotCovered(what, target.alias, error.scope, "make it refreshable");
         }
         if (error instanceof Err.GatewayNotFoundError) {
           throw new Err.GatewayNotFoundError(
@@ -425,6 +426,24 @@ async function listSupport(send: Send): Promise<{ tokens: GatewayTokenSummary[];
   });
   const refreshableKnown = tokens.length > 0 && tokens.every((entry) => isObject(entry) && "refreshable" in entry);
   return { tokens: summaries, refreshableKnown };
+}
+
+/**
+ * A `403 scope-escalation` on a change to an existing token, retyped: the presenting token lacks some of
+ * the target's scopes. `scope` is shown only when the gateway named one that looks like a scope.
+ * @lastreviewed null
+ */
+function scopeNotCovered(
+  what: string,
+  alias: string,
+  scope: string | null,
+  action: string
+): Err.GatewayTokenScopeNotCoveredError {
+  const lacks = scope === null ? "some of its scopes" : `its ${scope} scope`;
+  return new Err.GatewayTokenScopeNotCoveredError(
+    `${what}: the token making the request lacks ${lacks}, so it may not ${action} (token "${alias}", 403 scope-escalation)`,
+    scope
+  );
 }
 
 /**
@@ -502,11 +521,6 @@ function explainMintRefusal(requested: string | null | undefined): (error: unkno
       if (error.reason === "not-refreshable") {
         throw new Err.GatewayTokenNotRefreshableError(
           `${error.message.split(": ")[0]}: the token is not refreshable, so its rotation cannot set a new expiry (403 not-permitted)`
-        );
-      }
-      if (error.reason === "scope-escalation") {
-        throw new Err.GatewayTokenScopeNotCoveredError(
-          `${error.message.split(": ")[0]}: the token making the request does not hold every scope of the token being changed (403 not-permitted)`
         );
       }
       if (error.reason === "expiry-too-far") {

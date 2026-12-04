@@ -930,7 +930,7 @@ export namespace Err {
   export class GatewayNotPermittedError extends GatewayError {
     /**
      * The `reason` the response body gave (`expiry-exceeds-presenting`, `restricted-mints-disabled`,
-     * `rewrite-not-permitted`, `not-refreshable`, `expiry-too-far`, `scope-escalation`, or a
+     * `rewrite-not-permitted`, `not-refreshable`, `expiry-too-far`, or a
      * value this version does not know), or `null` when it gave none.
      * @lastreviewed null
      */
@@ -1022,19 +1022,6 @@ export namespace Err {
     constructor(message: string) {
       super(message, "not-permitted", "not-refreshable");
       this.name = "GatewayTokenNotRefreshableError";
-    }
-  }
-
-  /**
-   * `403 not-permitted` with reason `scope-escalation` on turning a token's `refreshable` flag on, or on
-   * rotating it: the token making the request does not hold every scope of the token being changed.
-   * Turning the flag off is never refused this way. Nothing was changed.
-   * @lastreviewed null
-   */
-  export class GatewayTokenScopeNotCoveredError extends GatewayNotPermittedError {
-    constructor(message: string) {
-      super(message, "not-permitted", "scope-escalation");
-      this.name = "GatewayTokenScopeNotCoveredError";
     }
   }
 
@@ -1388,9 +1375,29 @@ export namespace Err {
    * @lastreviewed null
    */
   export class GatewayScopeEscalationError extends GatewayError {
-    constructor(message: string) {
+    /**
+     * The first scope the presenting token lacks, as the gateway's `scope` gave it; `null` when it gave
+     * none. Only a short scope-shaped value is kept.
+     * @lastreviewed null
+     */
+    readonly scope: string | null;
+    constructor(message: string, scope: string | null = null) {
       super(message, 403, "scope-escalation");
       this.name = "GatewayScopeEscalationError";
+      this.scope = scope;
+    }
+  }
+
+  /**
+   * `403 scope-escalation` on rotating one of the caller's tokens or turning its `refreshable` flag on:
+   * the token making the request does not hold every scope of the token being changed ({@link scope} is
+   * the first it lacks). Turning the flag off is never refused this way. Nothing was changed.
+   * @lastreviewed null
+   */
+  export class GatewayTokenScopeNotCoveredError extends GatewayScopeEscalationError {
+    constructor(message: string, scope: string | null) {
+      super(message, scope);
+      this.name = "GatewayTokenScopeNotCoveredError";
     }
   }
 

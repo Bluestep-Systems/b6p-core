@@ -21,8 +21,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   list says the token is not refreshable) and `Err.GatewayTokenExpiredError` (`400 invalid-request` reason
   `token-expired`, a `GatewayInvalidRequestError`) and `Err.GatewayTokenExpiryTooFarError` (`403 not-permitted`
   reason `expiry-too-far`: past the 365-day cap by the gateway's clock, with 5 minutes' grace),
-  `Err.GatewayTokenScopeNotCoveredError` (`403 not-permitted` reason `scope-escalation`: turning the flag on, or
-  rotating, through a token that lacks some of the target's scopes) and `Err.GatewayRefreshableUnsupportedError`
+  `Err.GatewayTokenScopeNotCoveredError` (`403 scope-escalation` on turning the flag on, or rotating, through a
+  token that lacks some of the target's scopes; a `GatewayScopeEscalationError`) and `Err.GatewayRefreshableUnsupportedError`
   (local: the token list carries no `refreshable`, so the gateway's web-global predates contract 6.24.0; a
   refreshable mint, a rotation with `days` and `setRefreshable` are refused before anything is sent, where that
   web-global would answer `503 registry-unavailable`). Needs web-global contract 6.24.0.
@@ -31,6 +31,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **`GatewayScopeEscalationError` gains `scope`**: the first scope the presenting token lacks, as the gateway's
+  `403 scope-escalation` names it (`null` when it does not).
 - **`GatewayTokenSummary` (and `GatewayTokenRecord`) and `GatewayMintedToken` (so `create` and `rotate` results)
   gain `refreshable: boolean`.** A gateway that leaves it out
   gets `false`; a non-boolean makes the entry malformed. Code that builds a `GatewayTokenRecord` itself must now
