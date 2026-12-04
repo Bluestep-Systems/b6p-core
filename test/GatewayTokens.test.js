@@ -541,7 +541,8 @@ test("rotating an expired token → 400 invalid-request → GatewayInvalidReques
       alias: "expired",
       expiresAt: new Date(Date.now() - DAY_MS).toISOString(),
     });
-    const error = await rejectsWith(core.gateway.tokens.rotate("expired"), Err.GatewayInvalidRequestError);
+    const error = await rejectsWith(core.gateway.tokens.rotate("expired"), Err.GatewayTokenExpiredError);
+    assert.ok(error instanceof Err.GatewayInvalidRequestError, "still a GatewayInvalidRequestError");
     assert.strictEqual(error.code, "invalid-request");
     assert.strictEqual(fake.rotations, 0);
     assert.strictEqual(tokenRequests(fake).filter((r) => r.method === "POST").length, 1, "a 400 is not retried");
@@ -1233,6 +1234,401 @@ test("GatewayRequestOptions.headers: extra headers are sent; Authorization, Cook
     await rejectsWith(client.request("GET", Gateway.Paths.TOKENS, { headers: { "Bad Name": "x" } }), Err.GatewayConfigError);
     assert.strictEqual(fake.requests.length, before, "nothing was sent");
   });
+});
+
+// ── refreshable tokens (CU-1k5g91btqvt) ─────────────────────────────────
+
+const rotateBodies = (fake) => rotatePosts(fake).map((r) => (r.body === "" ? undefined : JSON.parse(r.body)));
+
+test("refreshable: list carries the flag, and a gateway that leaves it out reads as false", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_ci_refresh", [Gateway.Scopes.KB_READ], { id: "tok_ci", alias: "ci", refreshable: true });
+    assert.deepStrictEqual(
+      (await core.gateway.tokens.list()).map((t) => [t.alias, t.refreshable]),
+      [
+        ["laptop", false],
+        ["ci", true],
+      ]
+    );
+    fake.refreshableServed = false;
+    assert.deepStrictEqual(
+      (await core.gateway.tokens.list()).map((t) => t.refreshable),
+      [false, false]
+    );
+  });
+});
+
+test("refreshable: a list entry whose refreshable is not a boolean is off-contract", async () => {
+  await withCore(async (fake, core) => {
+    fake.route({
+      method: "GET",
+      prefix: Gateway.Paths.TOKENS,
+      handler: (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            tokens: [
+              {
+                id: "t",
+                alias: "a",
+                scopes: [],
+                createdAt: null,
+                expiresAt: null,
+                lastUsedAt: null,
+                current: true,
+                refreshable: "yes",
+              },
+            ],
+          })
+        );
+      },
+    });
+    await rejectsWith(core.gateway.tokens.list(), Err.GatewayUnexpectedResponseError);
+  });
+});
+
+test("refreshable: rotate with days sends expiresAt that many days on, keeps alias and scopes, and stays refreshable", async () => {
+  await withCore(async (fake, core) => {
+    const oldExpiry = new Date(Date.now() + 5 * DAY_MS).toISOString();
+    fake.grantToken("b6pt_ci_days", [Gateway.Scopes.KB_READ], {
+      id: "tok_ci",
+      alias: "ci",
+      expiresAt: oldExpiry,
+      refreshable: true,
+    });
+    const before = Date.now();
+    const result = await core.gateway.tokens.rotate("ci", { days: 180 });
+    const after = Date.now();
+    const [body] = rotateBodies(fake);
+    const sent = Date.parse(body.expiresAt);
+    assert.ok(sent >= before + 180 * DAY_MS && sent <= after + 180 * DAY_MS, `180 days on, got ${body.expiresAt}`);
+    assert.deepStrictEqual(Object.keys(body), ["expiresAt"]);
+    assert.strictEqual(result.token.expiresAt, body.expiresAt);
+    assert.notStrictEqual(result.token.expiresAt, oldExpiry);
+    assert.strictEqual(result.token.alias, "ci");
+    assert.deepStrictEqual(result.token.scopes, [Gateway.Scopes.KB_READ]);
+    const listed = (await core.gateway.tokens.list()).find((t) => t.alias === "ci");
+    assert.strictEqual(listed.refreshable, true, "the replacement is still refreshable");
+  });
+});
+
+test("refreshable: rotate without days sends no body and keeps the end date, refreshable or not", async () => {
+  await withCore(async (fake, core) => {
+    const expiresAt = new Date(Date.now() + 5 * DAY_MS).toISOString();
+    fake.grantToken("b6pt_ci_keep", [Gateway.Scopes.KB_READ], {
+      id: "tok_ci",
+      alias: "ci",
+      expiresAt,
+      refreshable: true,
+    });
+    const result = await core.gateway.tokens.rotate("ci");
+    assert.deepStrictEqual(rotateBodies(fake), [undefined]);
+    assert.strictEqual(result.token.expiresAt, expiresAt);
+  });
+});
+
+test("refreshable: days for a token listed as not refreshable → GatewayTokenNotRefreshableError, nothing sent", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_ci_fixed", [Gateway.Scopes.KB_READ], { id: "tok_ci", alias: "ci" });
+    const error = await rejectsWith(
+      core.gateway.tokens.rotate("ci", { days: 30 }),
+      Err.GatewayTokenNotRefreshableError
+    );
+    assert.ok(error instanceof Err.GatewayNotPermittedError);
+    assert.strictEqual(error.reason, "not-refreshable");
+    assert.strictEqual(rotatePosts(fake).length, 0);
+    assert.strictEqual(fake.rotations, 0);
+    // A gateway that predates refreshable tokens says nothing about them, so it is never sent days.
+    fake.refreshableServed = false;
+    await rejectsWith(core.gateway.tokens.rotate("laptop", { days: 30 }), Err.GatewayRefreshableUnsupportedError);
+    assert.strictEqual(rotatePosts(fake).length, 0);
+    // Without days, a rotation there works as it always did.
+    const plain = await core.gateway.tokens.rotate("ci");
+    secrets.add(plain.token.token);
+  });
+});
+
+test("refreshable: the gateway's 403 not-permitted reason not-refreshable → GatewayTokenNotRefreshableError", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_ci_race", [Gateway.Scopes.KB_READ], { id: "tok_ci", alias: "ci", refreshable: true });
+    fake.failNext({
+      method: "POST",
+      status: 403,
+      body: { error: "not-permitted", reason: "not-refreshable", message: "Not refreshable." },
+    });
+    const error = await rejectsWith(
+      core.gateway.tokens.rotate("ci", { days: 30 }),
+      Err.GatewayTokenNotRefreshableError
+    );
+    assert.strictEqual(error.status, 403);
+    assert.strictEqual(fake.rotations, 0);
+  });
+});
+
+test("refreshable: days must be a whole number from 1 to 365; anything else is refused before anything is sent", async () => {
+  assert.strictEqual(Gateway.MAX_REFRESH_DAYS, 365);
+  assert.deepStrictEqual([...Gateway.REFRESH_DAYS], [30, 60, 90, 180, 365]);
+  await withCore(async (fake, core) => {
+    for (const days of [0, 366, 30.5, -30, "30", NaN]) {
+      await rejectsWith(core.gateway.tokens.rotate("laptop", { days }), Err.GatewayInvalidArgumentError);
+    }
+    assert.strictEqual(tokenRequests(fake).length, 0);
+  });
+});
+
+test("refreshable: a lost answer is retried with the same key AND the same expiresAt, and rotates once", async () => {
+  await withCore(
+    async (fake, core, env) => {
+      fake.loseNextRotateAnswer({ status: 503 });
+      const result = await core.gateway.tokens.rotate("laptop", { days: 365 });
+      secrets.add(result.token.token);
+      const posts = rotatePosts(fake);
+      assert.strictEqual(posts.length, 2);
+      assert.strictEqual(posts[0].idempotencyKey, posts[1].idempotencyKey);
+      assert.strictEqual(posts[0].body, posts[1].body, "the same body, so the same instant");
+      assert.strictEqual(fake.rotations, 1);
+      assert.strictEqual(env.storedToken(), result.token.token);
+      assert.strictEqual(result.token.expiresAt, JSON.parse(posts[0].body).expiresAt);
+    },
+    ALL_SCOPES,
+    { refreshable: true, expiresAt: null }
+  );
+});
+
+test("refreshable: setRefreshable turns it on and off by alias or id, reporting what it was", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_ci_toggle", [Gateway.Scopes.KB_READ], { id: "tok_ci", alias: "ci" });
+    const on = await core.gateway.tokens.setRefreshable("ci", true);
+    assert.deepStrictEqual(on, { id: "tok_ci", alias: "ci", refreshable: true, was: false, current: false });
+    const patch = tokenRequests(fake).find((r) => r.method === "PATCH");
+    assert.strictEqual(patch.path, `${Gateway.Paths.TOKENS}/tok_ci`);
+    assert.deepStrictEqual(JSON.parse(patch.body), { refreshable: true });
+    const again = await core.gateway.tokens.setRefreshable("tok_ci", true);
+    assert.deepStrictEqual([again.refreshable, again.was], [true, true]);
+    const off = await core.gateway.tokens.setRefreshable("ci", false);
+    assert.deepStrictEqual([off.refreshable, off.was], [false, true]);
+    assert.strictEqual(fake.issuedTokens().find((t) => t.id === "tok_ci").refreshable, false);
+    const self = await core.gateway.tokens.setRefreshable("laptop", true);
+    assert.strictEqual(self.current, true, "the stored token may turn its own flag on");
+  });
+});
+
+test("refreshable: setRefreshable refuses a pasted secret, an unknown token and a non-boolean unsent", async () => {
+  await withCore(async (fake, core) => {
+    await rejectsWith(
+      core.gateway.tokens.setRefreshable("b6pt_pasted_secret_xyz", true),
+      Err.GatewayInvalidArgumentError
+    );
+    await rejectsWith(core.gateway.tokens.setRefreshable("laptop", "on"), Err.GatewayInvalidArgumentError);
+    await rejectsWith(core.gateway.tokens.setRefreshable("nobody", true), Err.GatewayNotFoundError);
+    assert.strictEqual(tokenRequests(fake).filter((r) => r.method === "PATCH").length, 0);
+  });
+});
+
+test("refreshable: a bare 404 on the PATCH (the route not served) → GatewayNotFoundError saying the gateway may predate it", async () => {
+  await withCore(async (fake, core) => {
+    fake.failNext({ method: "PATCH", status: 404 });
+    const error = await rejectsWith(core.gateway.tokens.setRefreshable("laptop", true), Err.GatewayNotFoundError);
+    assert.match(error.message, /predates refreshable tokens/);
+  });
+});
+
+test("refreshable: a web-global before 6.24.0 (no refreshable in the list) → GatewayRefreshableUnsupportedError, nothing sent", async () => {
+  await withCore(async (fake, core) => {
+    fake.refreshableServed = false;
+    for (const on of [true, false]) {
+      const error = await rejectsWith(core.gateway.tokens.setRefreshable("laptop", on), Err.GatewayRefreshableUnsupportedError);
+      assert.strictEqual(error.status, null);
+      assert.strictEqual(error.code, "refreshable-unsupported");
+    }
+    assert.strictEqual(tokenRequests(fake).filter((r) => r.method !== "GET").length, 0);
+  });
+});
+
+test("refreshable: 403 scope-escalation on turning it on → GatewayTokenScopeNotCoveredError naming the scope; off still works", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_wider_scope", [Gateway.Scopes.REGISTRY_PUSH], { id: "tok_wide", alias: "wide" });
+    const error = await rejectsWith(core.gateway.tokens.setRefreshable("wide", true), Err.GatewayTokenScopeNotCoveredError);
+    assert.ok(error instanceof Err.GatewayScopeEscalationError);
+    assert.strictEqual(error.code, "scope-escalation");
+    assert.strictEqual(error.scope, Gateway.Scopes.REGISTRY_PUSH);
+    assert.match(error.message, /"wide"/);
+    assert.match(error.message, /registry:push/);
+    assert.strictEqual(fake.issuedTokens().find((t) => t.id === "tok_wide").refreshable, false);
+    const off = await core.gateway.tokens.setRefreshable("wide", false);
+    assert.strictEqual(off.refreshable, false);
+  });
+});
+
+test("refreshable: 403 scope-escalation on a rotate → GatewayTokenScopeNotCoveredError; on a mint it stays GatewayScopeEscalationError", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_wider_rot", [Gateway.Scopes.REGISTRY_PUSH], { id: "tok_wide", alias: "wide" });
+    fake.failNext({ method: "POST", status: 403, body: { error: "scope-escalation", scope: "registry:push", message: "m" } });
+    const rotate = await rejectsWith(core.gateway.tokens.rotate("wide"), Err.GatewayTokenScopeNotCoveredError);
+    assert.strictEqual(rotate.scope, "registry:push");
+    assert.strictEqual(fake.rotations, 0);
+    fake.failNext({ method: "POST", status: 403, body: { error: "scope-escalation", scope: "registry:push", message: "m" } });
+    const mint = await rejectsWith(
+      core.gateway.tokens.create({ alias: "x", scopes: [Gateway.Scopes.REGISTRY_PUSH] }),
+      Err.GatewayScopeEscalationError
+    );
+    assert.ok(!(mint instanceof Err.GatewayTokenScopeNotCoveredError), "a mint keeps the plain error");
+    assert.strictEqual(mint.scope, "registry:push");
+  });
+});
+
+test("refreshable: a coded 404 on the PATCH says the token went meanwhile, not that the gateway is old", async () => {
+  await withCore(async (fake, core) => {
+    fake.failNext({ method: "PATCH", status: 404, body: { error: "not-found", subject: "token", message: "No such token." } });
+    const error = await rejectsWith(core.gateway.tokens.setRefreshable("laptop", true), Err.GatewayNotFoundError);
+    assert.match(error.message, /revoked or rotated meanwhile/);
+    assert.doesNotMatch(error.message, /predates/);
+  });
+});
+
+test("refreshable: any whole number of days up to 365 is sent, not only the suggested choices", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_ci_seven", [Gateway.Scopes.KB_READ], { id: "tok_ci", alias: "ci", refreshable: true });
+    const before = Date.now();
+    const result = await core.gateway.tokens.rotate("ci", { days: 7 });
+    const sent = Date.parse(JSON.parse(rotatePosts(fake)[0].body).expiresAt);
+    assert.ok(Math.abs(sent - (before + 7 * DAY_MS)) < 60_000);
+    assert.strictEqual(result.token.expiresAt, new Date(sent).toISOString());
+  });
+});
+
+test("refreshable: a null refreshable is off-contract on a list entry, and on a rotate answer keeps the secret", async () => {
+  await withCore(async (fake, core) => {
+    fake.route({
+      method: "GET",
+      prefix: Gateway.Paths.TOKENS,
+      handler: (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            tokens: [{ id: "t", alias: "a", scopes: [], createdAt: null, expiresAt: null, lastUsedAt: null, current: true, refreshable: null }],
+          })
+        );
+      },
+    });
+    await rejectsWith(core.gateway.tokens.list(), Err.GatewayUnexpectedResponseError);
+  });
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_ci_nullans", [Gateway.Scopes.KB_READ], { id: "tok_ci", alias: "ci" });
+    fake.route({
+      method: "POST",
+      prefix: `${Gateway.Paths.TOKENS}/tok_ci/rotate`,
+      handler: (_req, res) => {
+        res.writeHead(201, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: "tok_9", token: "b6pt_null_refreshable_secret", alias: "ci", scopes: [], expiresAt: null, refreshable: null }));
+      },
+    });
+    secrets.add("b6pt_null_refreshable_secret");
+    const error = await rejectsWith(core.gateway.tokens.rotate("ci"), Err.GatewayOffContractTokenError);
+    assert.strictEqual(error.secret, "b6pt_null_refreshable_secret");
+  });
+});
+
+test("refreshable: create sends refreshable only when true, and the result says what was minted", async () => {
+  await withCore(async (fake, core) => {
+    const on = await core.gateway.tokens.create({ alias: "r1", scopes: [Gateway.Scopes.KB_READ], refreshable: true });
+    secrets.add(on.token);
+    const off = await core.gateway.tokens.create({ alias: "r2", scopes: [Gateway.Scopes.KB_READ], refreshable: false });
+    secrets.add(off.token);
+    const none = await core.gateway.tokens.create({ alias: "r3", scopes: [Gateway.Scopes.KB_READ] });
+    secrets.add(none.token);
+    const bodies = tokenRequests(fake)
+      .filter((r) => r.method === "POST")
+      .map((r) => JSON.parse(r.body));
+    assert.deepStrictEqual(
+      bodies.map((b) => b.refreshable),
+      [true, undefined, undefined]
+    );
+    assert.deepStrictEqual([on.refreshable, off.refreshable, none.refreshable], [true, false, false]);
+    const listed = await core.gateway.tokens.list();
+    assert.strictEqual(listed.find((t) => t.alias === "r1").refreshable, true);
+    await rejectsWith(
+      core.gateway.tokens.create({ alias: "r4", scopes: [Gateway.Scopes.KB_READ], refreshable: "yes" }),
+      Err.GatewayInvalidArgumentError
+    );
+    fake.refreshableServed = false;
+    const postsBefore = tokenRequests(fake).filter((r) => r.method === "POST").length;
+    await rejectsWith(
+      core.gateway.tokens.create({ alias: "r5", scopes: [Gateway.Scopes.KB_READ], refreshable: true }),
+      Err.GatewayRefreshableUnsupportedError
+    );
+    assert.strictEqual(
+      tokenRequests(fake).filter((r) => r.method === "POST").length,
+      postsBefore,
+      "a web-global before 6.24.0 is never asked for a refreshable mint (it would answer 503)"
+    );
+    const plain = await core.gateway.tokens.create({ alias: "r6", scopes: [Gateway.Scopes.KB_READ] });
+    secrets.add(plain.token);
+    assert.strictEqual(plain.refreshable, false, "an ordinary mint there still works");
+  });
+});
+
+test("refreshable: a PATCH answer naming another token is no confirmation", async () => {
+  await withCore(async (fake, core) => {
+    fake.route({
+      method: "PATCH",
+      prefix: `${Gateway.Paths.TOKENS}/tok_laptop`,
+      handler: (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: "another-token", refreshable: true }));
+      },
+    });
+    await rejectsWith(core.gateway.tokens.setRefreshable("laptop", true), Err.GatewayUnexpectedResponseError);
+  });
+});
+
+test("refreshable: an answer without a boolean refreshable → GatewayUnexpectedResponseError", async () => {
+  await withCore(async (fake, core) => {
+    fake.route({
+      method: "PATCH",
+      prefix: `${Gateway.Paths.TOKENS}/tok_laptop`,
+      handler: (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: "tok_laptop" }));
+      },
+    });
+    await rejectsWith(core.gateway.tokens.setRefreshable("laptop", true), Err.GatewayUnexpectedResponseError);
+  });
+});
+
+test("refreshable: the mint and rotate answers carry refreshable, and a gateway that leaves it out reads as false", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_ci_answer", [Gateway.Scopes.KB_READ], { id: "tok_ci", alias: "ci", refreshable: true });
+    const rotated = await core.gateway.tokens.rotate("ci");
+    assert.strictEqual(rotated.token.refreshable, true);
+    const minted = await core.gateway.tokens.create({ alias: "fresh", scopes: [Gateway.Scopes.KB_READ] });
+    assert.strictEqual(minted.refreshable, false);
+    fake.refreshableServed = false;
+    const old = await core.gateway.tokens.rotate("ci");
+    assert.strictEqual(old.token.refreshable, false);
+  });
+});
+
+test("refreshable: 403 not-permitted reason expiry-too-far → GatewayTokenExpiryTooFarError, nothing rotated", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_ci_far", [Gateway.Scopes.KB_READ], { id: "tok_ci", alias: "ci", refreshable: true });
+    fake.failNext({
+      method: "POST",
+      status: 403,
+      body: { error: "not-permitted", reason: "expiry-too-far", message: "Too far." },
+    });
+    const error = await rejectsWith(core.gateway.tokens.rotate("ci", { days: 365 }), Err.GatewayTokenExpiryTooFarError);
+    assert.ok(error instanceof Err.GatewayNotPermittedError);
+    assert.strictEqual(error.reason, "expiry-too-far");
+    assert.strictEqual(fake.rotations, 0);
+  });
+});
+
+test("refreshable: gatewayErrorFor maps 400 reason token-expired to GatewayTokenExpiredError, and other 400s as before", () => {
+  const expired = gatewayErrorFor(400, JSON.stringify({ error: "invalid-request", reason: "token-expired" }), "POST x");
+  assert.ok(expired instanceof Err.GatewayTokenExpiredError);
+  const plain = gatewayErrorFor(400, JSON.stringify({ error: "invalid-request" }), "POST x");
+  assert.ok(plain instanceof Err.GatewayInvalidRequestError && !(plain instanceof Err.GatewayTokenExpiredError));
 });
 
 // ── Run ─────────────────────────────────────────────────────────────────

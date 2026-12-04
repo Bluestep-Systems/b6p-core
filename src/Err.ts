@@ -930,7 +930,7 @@ export namespace Err {
   export class GatewayNotPermittedError extends GatewayError {
     /**
      * The `reason` the response body gave (`expiry-exceeds-presenting`, `restricted-mints-disabled`,
-     * `rewrite-not-permitted`, or a
+     * `rewrite-not-permitted`, `not-refreshable`, `expiry-too-far`, or a
      * value this version does not know), or `null` when it gave none.
      * @lastreviewed null
      */
@@ -1012,6 +1012,47 @@ export namespace Err {
   }
 
   /**
+   * `403 not-permitted` with reason `not-refreshable` on a token rotate that asked for a new expiry:
+   * only a refreshable token's rotation may set one. Also thrown before anything is sent when the
+   * caller's token list says the token is not refreshable (a gateway that predates refreshable
+   * tokens lists none as refreshable). Nothing was rotated.
+   * @lastreviewed null
+   */
+  export class GatewayTokenNotRefreshableError extends GatewayNotPermittedError {
+    constructor(message: string) {
+      super(message, "not-permitted", "not-refreshable");
+      this.name = "GatewayTokenNotRefreshableError";
+    }
+  }
+
+  /**
+   * The gateway does not offer refreshable tokens (its web-global predates contract 6.24.0): the
+   * caller's token list says nothing about `refreshable`. Thrown before anything is sent, for a
+   * refreshable mint, a rotation with a new lifetime or a change of the flag. Local: `status` is
+   * `null`, `code` `refreshable-unsupported`. Nothing was sent or changed.
+   * @lastreviewed null
+   */
+  export class GatewayRefreshableUnsupportedError extends GatewayError {
+    constructor(message: string) {
+      super(message, null, "refreshable-unsupported");
+      this.name = "GatewayRefreshableUnsupportedError";
+    }
+  }
+
+  /**
+   * `403 not-permitted` with reason `expiry-too-far` on a refreshable token's rotate: the new expiry is
+   * more than 365 days on by the gateway's clock, which allows 5 minutes' grace (b6p computes it from
+   * this machine's clock, so a clock running more than that ahead can cause it). Nothing was rotated.
+   * @lastreviewed null
+   */
+  export class GatewayTokenExpiryTooFarError extends GatewayNotPermittedError {
+    constructor(message: string) {
+      super(message, "not-permitted", "expiry-too-far");
+      this.name = "GatewayTokenExpiryTooFarError";
+    }
+  }
+
+  /**
    * `404`: the target does not exist, or exists but is not visible to this user. The gateway
    * deliberately does not say which.
    * @lastreviewed null
@@ -1033,6 +1074,18 @@ export namespace Err {
     constructor(message: string, code: string | null) {
       super(message, 400, code);
       this.name = "GatewayInvalidRequestError";
+    }
+  }
+
+  /**
+   * `400 invalid-request` with reason `token-expired`: the token has expired, so it cannot be rotated
+   * (refreshable or not). Nothing was rotated.
+   * @lastreviewed null
+   */
+  export class GatewayTokenExpiredError extends GatewayInvalidRequestError {
+    constructor(message: string, code: string | null) {
+      super(message, code);
+      this.name = "GatewayTokenExpiredError";
     }
   }
 
@@ -1322,9 +1375,29 @@ export namespace Err {
    * @lastreviewed null
    */
   export class GatewayScopeEscalationError extends GatewayError {
-    constructor(message: string) {
+    /**
+     * The first scope the presenting token lacks, as the gateway's `scope` gave it; `null` when it gave
+     * none. Only a short scope-shaped value is kept.
+     * @lastreviewed null
+     */
+    readonly scope: string | null;
+    constructor(message: string, scope: string | null = null) {
       super(message, 403, "scope-escalation");
       this.name = "GatewayScopeEscalationError";
+      this.scope = scope;
+    }
+  }
+
+  /**
+   * `403 scope-escalation` on rotating one of the caller's tokens or turning its `refreshable` flag on:
+   * the token making the request does not hold every scope of the token being changed ({@link scope} is
+   * the first it lacks). Turning the flag off is never refused this way. Nothing was changed.
+   * @lastreviewed null
+   */
+  export class GatewayTokenScopeNotCoveredError extends GatewayScopeEscalationError {
+    constructor(message: string, scope: string | null) {
+      super(message, scope);
+      this.name = "GatewayTokenScopeNotCoveredError";
     }
   }
 

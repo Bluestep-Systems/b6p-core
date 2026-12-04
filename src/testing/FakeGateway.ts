@@ -11,7 +11,7 @@ import type {
   GatewayMarketplaceTombstone,
   GatewayMarketplaceRepoList,
   GatewayMintedTokenBody,
-  GatewayTokenList,
+  GatewayTokenRecord,
 } from "../types";
 
 /**
@@ -31,6 +31,13 @@ const LIVE_TOKEN_LIMIT = 50;
  * @lastreviewed null
  */
 const IDEMPOTENCY_WINDOW_MS = 10 * 60 * 1_000;
+
+/**
+ * How far on a refreshable token's rotation may set its new expiry: 365 days, plus the 5 minutes'
+ * grace web-global allows for a client clock running ahead (the instant is stored as sent).
+ * @lastreviewed null
+ */
+const MAX_REFRESH_MS = 365 * 24 * 60 * 60 * 1_000 + 5 * 60 * 1_000;
 
 /**
  * A valid `Idempotency-Key`: 16–128 visible ASCII characters.
@@ -93,6 +100,11 @@ export interface FakeGatewayTokenOptions {
    * @lastreviewed null
    */
   expiresAt?: string | null;
+  /**
+   * Whether a rotation may set a new expiry. Defaults to `false`.
+   * @lastreviewed null
+   */
+  refreshable?: boolean;
 }
 
 /**
@@ -109,6 +121,7 @@ export interface FakeGatewayToken {
   createdAt: string | null;
   expiresAt: string | null;
   lastUsedAt: string | null;
+  refreshable: boolean;
 }
 
 /**
@@ -201,7 +214,9 @@ export interface FakeGatewayRoute {
  * `409 repo-archived`, `409 repo-exists`, `409 not-archived`, `403 not-permitted` for a purge without
  * {@link historyManager}; see {@link tombstones}), the self-service token routes
  * (`GET`/`POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `POST /api/v1/tokens/{id}/rotate`,
- * scope `tokens:self`, with `scope-escalation` and `alias-taken`), and `404 not-found` for anything else.
+ * scope `tokens:self`, with `scope-escalation` and `alias-taken`; refreshable tokens, as web-global
+ * proposed them under CU-1k5g91btqvr: `PATCH /api/v1/tokens/{id}` `{refreshable}`, and a rotation's
+ * `expiresAt`; see {@link refreshableServed}), and `404 not-found` for anything else.
  * A rotation honours `Idempotency-Key`: a retry with the same presenting token and key within 10
  * minutes gets the first attempt's answer and rotates nothing (see {@link loseNextRotateAnswer}).
  * Tokens are granted explicitly with their scopes; a request without one is `401 token-missing`,
@@ -230,6 +245,14 @@ export class FakeGateway {
    * @lastreviewed null
    */
   selfRotationRetryRefused = false;
+
+  /**
+   * When `false`, simulates a gateway whose web-global predates refreshable tokens (contract 6.24.0): the
+   * list and the mint/rotate answers leave `refreshable` out, and `PATCH /api/v1/tokens/{id}`, a mint asking
+   * for `refreshable: true` and a rotation with an `expiresAt` are `503 registry-unavailable`, nothing changed.
+   * @lastreviewed null
+   */
+  refreshableServed = true;
 
   /**
    * When `true`, simulates a gateway that predates public knowledge bases: a create or change that names
@@ -365,6 +388,7 @@ export class FakeGateway {
       createdAt,
       expiresAt,
       lastUsedAt: null,
+      refreshable: options.refreshable ?? false,
     });
   }
 
@@ -923,7 +947,8 @@ export class FakeGateway {
 
     if (path === Gateway.Paths.TOKENS) {
       if (method === "GET") {
-        const list: GatewayTokenList = {
+        // A gateway that predates refreshable tokens leaves the field out.
+        const list: { tokens: (Omit<GatewayTokenRecord, "refreshable"> & { refreshable?: boolean })[] } = {
           tokens: own.map((t) => ({
             id: t.id,
             alias: t.alias,
@@ -932,6 +957,7 @@ export class FakeGateway {
             expiresAt: t.expiresAt,
             lastUsedAt: t.lastUsedAt,
             current: t === caller,
+            ...(this.refreshableServed ? { refreshable: t.refreshable } : {}),
           })),
         };
         sendJson(res, 200, list);
@@ -1016,7 +1042,12 @@ export class FakeGateway {
           });
           return;
         }
-        sendJson(res, 201, this.mint(caller.owner, alias, scopes, createdAt, expiresAt));
+        if (request.refreshable === true && !this.refreshableServed) {
+          sendJson(res, 503, { error: "registry-unavailable", message: "web-global predates refreshable tokens." });
+          return;
+        }
+        const refreshable = request.refreshable === true;
+        sendJson(res, 201, this.mint(caller.owner, alias, scopes, createdAt, expiresAt, refreshable));
         return;
       }
       notFound();
@@ -1032,6 +1063,29 @@ export class FakeGateway {
     if (rest.length === 1 && method === "DELETE") {
       this.tokens.delete(target.secret);
       res.writeHead(204).end();
+      return;
+    }
+    if (rest.length === 1 && method === "PATCH" && !this.refreshableServed) {
+      sendJson(res, 503, { error: "registry-unavailable", message: "web-global predates refreshable tokens." });
+      return;
+    }
+    if (rest.length === 1 && method === "PATCH") {
+      const request = parseObject(body) ?? {};
+      if (typeof request.refreshable !== "boolean") {
+        sendJson(res, 400, { error: "invalid-request", message: "refreshable must be true or false." });
+        return;
+      }
+      const lacking = target.scopes.find((s) => !caller.scopes.includes(s));
+      if (request.refreshable && lacking !== undefined) {
+        sendJson(res, 403, {
+          error: "scope-escalation",
+          scope: lacking,
+          message: "The presenting token does not cover the target's scopes.",
+        });
+        return;
+      }
+      target.refreshable = request.refreshable;
+      sendJson(res, 200, { id: target.id, refreshable: target.refreshable });
       return;
     }
     if (rest.length === 2 && rest[1] === "rotate" && method === "POST") {
@@ -1050,8 +1104,46 @@ export class FakeGateway {
         return;
       }
       if (isExpired(target.expiresAt)) {
-        sendJson(res, 400, { error: "invalid-request", message: "An expired token cannot be rotated." });
+        sendJson(res, 400, {
+          error: "invalid-request",
+          reason: "token-expired",
+          message: "An expired token cannot be rotated.",
+        });
         return;
+      }
+      const request = parseObject(body) ?? {};
+      let newExpiry: string | null = target.expiresAt;
+      if (request.expiresAt !== undefined && !this.refreshableServed) {
+        sendJson(res, 503, { error: "registry-unavailable", message: "web-global predates refreshable tokens." });
+        return;
+      }
+      if (request.expiresAt !== undefined) {
+        if (typeof request.expiresAt !== "string" || Number.isNaN(Date.parse(request.expiresAt))) {
+          sendJson(res, 400, { error: "invalid-request", message: "expiresAt is not a date." });
+          return;
+        }
+        if (!target.refreshable) {
+          sendJson(res, 403, {
+            error: "not-permitted",
+            reason: "not-refreshable",
+            message: "Only a refreshable token's rotation may set a new expiry.",
+          });
+          return;
+        }
+        const at = Date.parse(request.expiresAt);
+        if (at <= Date.now()) {
+          sendJson(res, 400, { error: "invalid-request", message: "A refreshed expiry must be in the future." });
+          return;
+        }
+        if (at > Date.now() + MAX_REFRESH_MS) {
+          sendJson(res, 403, {
+            error: "not-permitted",
+            reason: "expiry-too-far",
+            message: "A refreshed expiry may be at most 365 days on.",
+          });
+          return;
+        }
+        newExpiry = new Date(at).toISOString();
       }
       if (this.rewriteNotPermitted && target.scopes.includes("kb:rewrite")) {
         sendJson(res, 403, {
@@ -1070,10 +1162,17 @@ export class FakeGateway {
         });
         return;
       }
-      // The replacement keeps the target's absolute end date.
+      // The replacement keeps the target's absolute end date, unless a refreshable token's rotation set one.
       this.tokens.delete(target.secret);
       this.rotations++;
-      const minted = this.mint(target.owner, target.alias, target.scopes, new Date().toISOString(), target.expiresAt);
+      const minted = this.mint(
+        target.owner,
+        target.alias,
+        target.scopes,
+        new Date().toISOString(),
+        newExpiry,
+        target.refreshable
+      );
       if (key !== undefined) {
         this.replays.set(replayKey(caller.secret, key), { targetId: target.id, at: Date.now(), body: minted });
       }
@@ -1132,7 +1231,8 @@ export class FakeGateway {
     alias: string,
     scopes: readonly string[],
     createdAt: string | null,
-    expiresAt: string | null
+    expiresAt: string | null,
+    refreshable: boolean
   ): GatewayMintedTokenBody {
     const n = ++this.tokenSerial;
     const secret = `${Gateway.TOKEN_PREFIX}fake_${n}_${randomBytes(12).toString("hex")}`;
@@ -1145,10 +1245,18 @@ export class FakeGateway {
       createdAt,
       expiresAt,
       lastUsedAt: null,
+      refreshable,
     };
     this.issuedSecrets.push(secret);
     this.tokens.set(secret, record);
-    return { id: record.id, token: secret, alias, scopes: [...record.scopes], expiresAt };
+    return {
+      id: record.id,
+      token: secret,
+      alias,
+      scopes: [...record.scopes],
+      expiresAt,
+      ...(this.refreshableServed ? { refreshable } : {}),
+    };
   }
 
   /**

@@ -255,7 +255,8 @@ export function gatewayErrorFor(status: number, bodyText: string, what: string, 
       }
       if (code === "scope-escalation") {
         return new Err.GatewayScopeEscalationError(
-          msg("a new token's scopes may not exceed those of the token making the request")
+          msg("a new token's scopes may not exceed those of the token making the request"),
+          body.scope !== undefined && /^[a-z0-9:_-]{1,64}$/.test(body.scope) ? body.scope : null
         );
       }
       return new Err.GatewayNotPermittedError(
@@ -266,6 +267,9 @@ export function gatewayErrorFor(status: number, bodyText: string, what: string, 
         body.scope !== undefined && /^[a-z0-9:_-]{1,64}$/.test(body.scope) ? body.scope : null
       );
     case 400:
+      if (body.reason === "token-expired") {
+        return new Err.GatewayTokenExpiredError(msg("the token has expired, so it cannot be rotated"), code);
+      }
       return new Err.GatewayInvalidRequestError(msg("the gateway rejected the request as malformed"), code);
     case 404:
       return new Err.GatewayNotFoundError(msg("not found, or not visible to this user"), code);

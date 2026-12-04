@@ -292,6 +292,8 @@ export type {
   GatewayTokenRecord,
   GatewayTokenRevokeResult,
   GatewayTokenRotateResult,
+  GatewayTokenRotateOptions,
+  GatewayTokenRefreshableResult,
   GatewayTokenSummary,
 } from "./types";
 
