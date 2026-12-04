@@ -7,6 +7,7 @@ import type {
   GatewayKnowledgeBase,
   GatewayKnowledgeBaseAccess,
   GatewayKnowledgeBaseAccessInput,
+  GatewayKnowledgeBaseAccessKind,
   GatewayKnowledgeBaseChanges,
   GatewayKnowledgeBaseCreateRequest,
   GatewayKnowledgeBaseDetail,
@@ -247,20 +248,50 @@ function knowledgeBaseFrom(entry: unknown, index: number): GatewayKnowledgeBase 
 }
 
 /**
- * Read an `access` value from the gateway. Exact match: only the strings `"public"` and `"private"` name those
- * kinds; anything else (another kind, another case, no kind, not an object) is `unknown`, which callers treat as
- * private. Never throws, so a newer gateway's kind cannot break a listing.
+ * Every access kind this version of core knows, exactly as the wire spells it. Only `public` is readable signed
+ * out; `fleet-supers` (fleet supers only) and `supers` (fleet and reseller supers) are internal.
+ * @lastreviewed null
+ */
+const KNOWN_ACCESS_KINDS: ReadonlySet<string> = new Set<GatewayKnowledgeBaseAccessKind>([
+  "public",
+  "private",
+  "fleet-supers",
+  "supers",
+]);
+
+/**
+ * The `kind` of `value` when it is a plain object (not an array) whose one and only own key (symbols included) is
+ * `kind`, as an own data property; otherwise `undefined`. An inherited `kind` never counts.
+ * @lastreviewed null
+ */
+function onlyOwnKind(value: unknown): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return undefined;
+  }
+  const keys = Reflect.ownKeys(value);
+  if (keys.length !== 1 || keys[0] !== "kind") {
+    return undefined;
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(value, "kind");
+  return descriptor !== undefined && "value" in descriptor ? descriptor.value : undefined;
+}
+
+function isKnownAccessKind(kind: unknown): kind is GatewayKnowledgeBaseAccessKind {
+  return typeof kind === "string" && KNOWN_ACCESS_KINDS.has(kind);
+}
+
+/**
+ * Read an `access` value from the gateway. Exact match: only the strings `"public"`, `"private"`,
+ * `"fleet-supers"` and `"supers"` name those kinds, each only as an object with no member but `kind`; anything
+ * else (another kind, another case or spelling such as `"Supers"` or `"fleet_supers"`, no kind, not an object) is
+ * `unknown`, which callers treat as never public and as closed as the most closed kind. Never throws, so a newer
+ * gateway's kind cannot break a listing.
  * @lastreviewed null
  */
 function accessFrom(value: unknown): GatewayKnowledgeBaseAccess {
-  if (isRecord(value)) {
-    if (value.kind === "public" || value.kind === "private") {
-      // A member that carries more than its kind is a newer shape than this version knows: fail closed.
-      return Object.keys(value).length === 1 ? { kind: value.kind } : unknownAccess(value);
-    }
-    return unknownAccess(value);
-  }
-  return unknownAccess(value);
+  // A member that carries more than its kind is a newer shape than this version knows: fail closed.
+  const kind = onlyOwnKind(value);
+  return isKnownAccessKind(kind) ? { kind } : unknownAccess(value);
 }
 
 function unknownAccess(value: unknown): GatewayKnowledgeBaseAccess {
@@ -298,17 +329,17 @@ function detailFrom(body: unknown, what: string, status: number): GatewayKnowled
 }
 
 /**
- * The access a caller may send: exactly `public` or `private`. An `unknown` one read from the gateway, or
- * anything else, is refused before anything is sent, so it can never be written back.
+ * The access a caller may send: exactly `public`, `private`, `fleet-supers` or `supers`. An `unknown` one read from
+ * the gateway, or anything else, is refused before anything is sent, so it can never be written back.
  * @lastreviewed null
  */
-function accessBody(access: GatewayKnowledgeBaseAccessInput): { kind: "public" | "private" } {
-  const kind: unknown = (access as { kind?: unknown } | null)?.kind;
-  // Exactly one key, `kind`: a permission object or any other member is not something this version can send.
-  const keys = typeof access === "object" && access !== null ? Reflect.ownKeys(access) : [];
-  if ((kind !== "public" && kind !== "private") || keys.length !== 1) {
+function accessBody(access: GatewayKnowledgeBaseAccessInput): { kind: GatewayKnowledgeBaseAccessKind } {
+  // Exactly one own key, `kind`: a permission object, any other member, or a `kind` only inherited from a
+  // prototype is not something this version can send.
+  const kind = onlyOwnKind(access);
+  if (!isKnownAccessKind(kind)) {
     throw new Err.GatewayInvalidArgumentError(
-      'A knowledge base\'s access to set must be exactly {kind: "public"} or {kind: "private"}.'
+      'A knowledge base\'s access to set must be exactly {kind: "public"}, {kind: "private"}, {kind: "fleet-supers"} or {kind: "supers"}.'
     );
   }
   return { kind };
@@ -575,7 +606,7 @@ export class GatewayKb {
    * consumer should confirm it first (every commit reachable from the live branch, files since deleted
    * included, becomes readable by anyone).
    *
-   * @throws {Err.GatewayInvalidArgumentError} a field is empty, or `access` is not `public` or `private`; nothing sent
+   * @throws {Err.GatewayInvalidArgumentError} a field is empty, or `access` is not `public`, `private`, `fleet-supers` or `supers`; nothing sent
    * @throws {Err.GatewayScopeError} the token lacks `kb:manage` (`scope`)
    * @throws {Err.GatewayAccessRefusedError} `400` on a request that named `access`
    * @throws {Err.GatewayConflictError} `409` (`code` `name-taken`)
@@ -666,8 +697,8 @@ export class GatewayKb {
    * the gateway as `unknown` is refused, never written back.
    *
    * @param etag the `etag` of the {@link detail} or {@link read} this change is decided from
-   * @throws {Err.GatewayInvalidArgumentError} nothing to change, a field is empty, `access` is not `public` or
-   *   `private`, or `etag` is empty; nothing sent
+   * @throws {Err.GatewayInvalidArgumentError} nothing to change, a field is empty, `access` is not `public`,
+   *   `private`, `fleet-supers` or `supers`, or `etag` is empty; nothing sent
    * @throws {Err.GatewayPreconditionFailedError} `412`: it changed since `etag`; read it again
    * @throws {Err.GatewayPreconditionRequiredError} `428`: the gateway did not get an `If-Match`
    * @throws {Err.GatewayScopeError} the token lacks `kb:manage` (`scope`)

@@ -7,6 +7,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Knowledge-base access kinds `fleet-supers` and `supers`** (ClickUp CU-1k5g91btrwx; web-global contract 6.26.0,
+  web-shared `dto.knowledgebase.Access`, enforced by web-global CU-1k5g91btrrn). `GatewayKnowledgeBaseAccess` gains
+  `{ kind: "fleet-supers" }` (fleet supers only: enabled supers not restricted to a reseller) and
+  `{ kind: "supers" }` (fleet supers and reseller supers), and `GatewayKnowledgeBaseAccessInput` accepts both, so
+  `core.gateway.kb.create` and `update` can set them. New exported type `GatewayKnowledgeBaseAccessKind`, the four
+  kinds core knows. Reading is an exact match: the lower-case string and no other member; anything else (`"Supers"`,
+  `"fleet_supers"`, a missing kind, an extra member) stays `unknown`. Neither kind is ever public. `FakeGateway`
+  accepts them (`internalAccessUnsupported` simulates a gateway that predates them, answering `400`, which core
+  reports as `GatewayAccessRefusedError`). A gateway that knows them on a web-global before 6.26.0 refuses with
+  `503 registry-unavailable` (`GatewayUnavailableError`), nothing changed.
+  **Do not set either kind on any knowledge base until every gateway enforces them** (web-global CU-1k5g91btrrn
+  deployed): an older gateway refuses them or, worse, lets any signed-in user read a kind it does not know.
+
+### Changed
+
+- **An `unknown` access is no longer described as "treat as private"**: with internal kinds, private is not the most
+  closed kind, so an unknown kind must be treated as never public and never more open than `fleet-supers`.
+
 ## [1.6.0] - 2026-12-04
 
 ### Added

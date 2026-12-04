@@ -206,7 +206,8 @@ export interface FakeGatewayRoute {
  * the global knowledge-base admin routes (`POST /api/v1/knowledge-bases` and `PATCH /api/v1/knowledge-bases/{id}`
  * need `kb:manage`; `GET /api/v1/knowledge-bases/{id}` needs `kb:read`, as the content read does for a private KB),
  * with an `ETag` and a mandatory `If-Match`, `428`/`412`, a strict
- * `access` of `{"kind":"public"|"private"}`, `409 name-taken`; see {@link accessUnsupported}),
+ * `access` of `{"kind":"public"|"private"|"fleet-supers"|"supers"}`, `409 name-taken`; see {@link accessUnsupported}
+ * and {@link internalAccessUnsupported}),
  * `GET /api/v1/registry/repos` (scope `registry:read`) and `POST /api/v1/registry/repos` (scope `registry:push`:
  * `201`, `200` for an adopted empty repo, `409 repo-exists`, `400` for a bad name; see {@link emptyRepos}), the
  * repo lifecycle (`GET`, `PATCH` and `DELETE /api/v1/registry/repos/{name}`, `POST .../archive`, `.../unarchive`
@@ -260,6 +261,15 @@ export class FakeGateway {
    * @lastreviewed null
    */
   accessUnsupported = false;
+
+  /**
+   * When `true`, simulates a gateway that knows `public` and `private` but predates web-global contract 6.26.0's
+   * internal kinds: a create or change setting `fleet-supers` or `supers` is `400 invalid-request`, as such a
+   * gateway answers today. (A gateway that knows them on a web-global that does not answers
+   * `503 registry-unavailable` instead.)
+   * @lastreviewed null
+   */
+  internalAccessUnsupported = false;
 
   /**
    * How many rotations actually happened (a replay does not count).
@@ -806,7 +816,8 @@ export class FakeGateway {
     }
     const fields = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : undefined;
     const record = (fields ?? {}) as Record<string, unknown>;
-    // access is strict: exactly {"kind":"public"|"private"}, and refused outright by an older gateway.
+    // access is strict: exactly {"kind":"public"|"private"|"fleet-supers"|"supers"}, and refused outright by an
+    // older gateway (the internal kinds by one before contract 6.26.0).
     const checkAccess = (): GatewayKnowledgeBaseAccess | undefined | null => {
       if (record.access === undefined) {
         return undefined;
@@ -817,9 +828,15 @@ export class FakeGateway {
         typeof access !== "object" ||
         access === null ||
         Object.keys(access).length !== 1 ||
-        (access.kind !== "public" && access.kind !== "private")
+        (access.kind !== "public" &&
+          access.kind !== "private" &&
+          ((access.kind !== "fleet-supers" && access.kind !== "supers") || this.internalAccessUnsupported))
       ) {
-        invalid('access must be {"kind":"public"} or {"kind":"private"}.');
+        invalid(
+          this.internalAccessUnsupported
+            ? 'access must be {"kind":"public"} or {"kind":"private"}.'
+            : 'access must be {"kind":"public"}, {"kind":"private"}, {"kind":"fleet-supers"} or {"kind":"supers"}.'
+        );
         return null;
       }
       return { kind: access.kind };

@@ -476,9 +476,15 @@ const changed = await core.gateway.kb.update(kb.id, etag, { title: "Docs", acces
 - `create` (`POST`) sends only the fields given, so the gateway's defaults apply (title = name, live branch
   `main`, private). `detail(id)` (`GET /{id}`) returns `{ kb, etag }`; `update(id, etag, changes)` (`PATCH`)
   sends every given field in one request with `If-Match: etag`, and `access` only when given.
-- `access` is `{ kind: "public" } | { kind: "private" } | { kind: "unknown", rawKind, raw }`, matched exactly
-  (`"Public"` is unknown). An `unknown` access (a kind newer than this core) must be treated as private; it is
-  never sent back: `create`/`update` refuse it, and any access with a key beyond `kind` (a permission object, say), with `GatewayInvalidArgumentError` before sending. `detail`, `update` and `read` also refuse an id or ref that contains `b6pt_` (taken for a pasted token) before any request or message. `access` is
+- `access` is `{ kind: "public" } | { kind: "private" } | { kind: "fleet-supers" } | { kind: "supers" } |
+  { kind: "unknown", rawKind, raw }`, matched exactly (`"Public"`, `"Supers"` and `"fleet_supers"` are unknown).
+  `public`: anyone, signed out included; `private`: signed-in users; `fleet-supers`: fleet supers only (enabled
+  supers not restricted to a reseller); `supers`: fleet supers and reseller supers. The two internal kinds need
+  web-global contract 6.26.0: do not set either on any knowledge base until every gateway enforces them (web-global
+  CU-1k5g91btrrn deployed), since an older gateway refuses them (`GatewayAccessRefusedError`) or, worse, lets any
+  signed-in user read a kind it does not know. A gateway that knows them on a web-global that does not refuses with
+  `503 registry-unavailable` (`GatewayUnavailableError`), nothing changed. An `unknown` access (a kind newer than
+  this core) must never be treated as more open than `fleet-supers`, and never as public; it is never sent back: `create`/`update` refuse it, and any access with a key beyond `kind` (a permission object, say), with `GatewayInvalidArgumentError` before sending. `detail`, `update` and `read` also refuse an id or ref that contains `b6pt_` (taken for a pasted token) before any request or message. `access` is
   absent from a detail or listing entry when the gateway did not report one. Making a knowledge base public
   makes every commit reachable from its live branch, files since deleted included, readable by anyone.
 - Errors: `412` is `GatewayPreconditionFailedError` (changed since read; read again), `428`

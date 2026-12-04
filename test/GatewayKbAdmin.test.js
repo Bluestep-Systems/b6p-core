@@ -355,6 +355,9 @@ test("write side refuses any access with a key beyond kind, or any other kind, b
       { kind: "public", [Symbol("s")]: 1 },
       { kind: "scoped" },
       { kind: "Public" },
+      { kind: "Supers" },
+      { kind: "fleet_supers" },
+      { kind: "supers", permissions: [] },
       { kind: undefined },
       {},
       null,
@@ -392,6 +395,148 @@ test("a token-shaped id or ref is refused before any path, request, log line or 
     assert.strictEqual(fake.requests.length, before);
     assert.ok(!logLines.some((l) => l.includes("synthetic_secret")));
     assert.ok(!fake.requests.some((r) => r.path.includes("synthetic")));
+  });
+});
+
+const INTERNAL_KINDS = ["fleet-supers", "supers"];
+
+test("the internal kinds fleet-supers and supers are accepted on create, sent exactly, and read back as themselves", async () => {
+  await withAdmin(async ({ fake, kb }) => {
+    for (const kind of INTERNAL_KINDS) {
+      const made = await kb.create({ name: `internal-${kind}`, access: { kind } });
+      const body = JSON.parse(sent(fake, "POST").at(-1).body);
+      assert.deepStrictEqual(body, { name: `internal-${kind}`, access: { kind } });
+      assert.deepStrictEqual(made.access, { kind });
+      assert.deepStrictEqual((await kb.detail(made.id)).kb.access, { kind });
+      assert.deepStrictEqual((await kb.read(`global/internal-${kind}`)).kb.access, { kind });
+    }
+    // the listing parser binds them too
+    const listed = await kb.list({ scope: "global" });
+    assert.deepStrictEqual(
+      listed.map((k) => [k.name, k.access]),
+      INTERNAL_KINDS.map((kind) => [`internal-${kind}`, { kind }])
+    );
+  });
+});
+
+test("the internal kinds are accepted on update, in ONE PATCH with If-Match, and either can be moved to public or private", async () => {
+  await withAdmin(async ({ fake, kb }) => {
+    const made = await kb.create({ name: "docs", access: { kind: "public" } });
+    for (const kind of [...INTERNAL_KINDS, "private", "supers", "public"]) {
+      const v = await kb.detail(made.id);
+      const changed = await kb.update(made.id, v.etag, { access: { kind } });
+      const patch = sent(fake, "PATCH").at(-1);
+      assert.strictEqual(patch.ifMatch, v.etag);
+      assert.deepStrictEqual(JSON.parse(patch.body), { access: { kind } });
+      assert.deepStrictEqual(changed.access, { kind });
+    }
+  });
+});
+
+test("an internal kind read from the gateway may be written back unchanged (it is known, not unknown)", async () => {
+  await withAdmin(async ({ fake, kb }) => {
+    const made = await kb.create({ name: "docs", access: { kind: "supers" } });
+    const v = await kb.detail(made.id);
+    const changed = await kb.update(made.id, v.etag, { title: "Docs", access: v.kb.access });
+    assert.deepStrictEqual(JSON.parse(sent(fake, "PATCH").at(-1).body), { title: "Docs", access: { kind: "supers" } });
+    assert.deepStrictEqual(changed.access, { kind: "supers" });
+  });
+});
+
+test("near-misses of the internal kinds read as unknown, never as public or as an internal kind", async () => {
+  await withAdmin(async ({ fake, kb }) => {
+    const made = await kb.create({ name: "docs" });
+    const row = fake.knowledgeBases.find((k) => k.id === made.id);
+    for (const [raw, rawKind] of [
+      [{ kind: "Supers" }, "Supers"],
+      [{ kind: "SUPERS" }, "SUPERS"],
+      [{ kind: "supers " }, "supers "],
+      [{ kind: " supers" }, " supers"],
+      [{ kind: "fleet_supers" }, "fleet_supers"],
+      [{ kind: "Fleet-Supers" }, "Fleet-Supers"],
+      [{ kind: "fleetsupers" }, "fleetsupers"],
+      [{ kind: "fleet-super" }, "fleet-super"],
+      [{ kind: "super" }, "super"],
+      [{ kind: "reseller-supers" }, "reseller-supers"],
+      [{ kind: "supers", permissions: [] }, "supers"],
+      [{ kind: "fleet-supers", extra: 1 }, "fleet-supers"],
+      [{}, null],
+      [{ kind: null }, null],
+      [{ kind: ["supers"] }, null],
+      ["supers", null],
+      ["fleet-supers", null],
+      [null, null],
+    ]) {
+      row.access = raw;
+      for (const got of [(await kb.detail(made.id)).kb.access, (await kb.list({ scope: "global" }))[0].access]) {
+        assert.strictEqual(got.kind, "unknown", JSON.stringify(raw));
+        assert.notStrictEqual(got.kind, "public");
+        assert.strictEqual(got.rawKind, rawKind, JSON.stringify(raw));
+        assert.deepStrictEqual(got.raw, raw);
+      }
+    }
+  });
+});
+
+test("write side refuses near-misses of the internal kinds before anything is sent", async () => {
+  await withAdmin(async ({ fake, kb }) => {
+    const made = await kb.create({ name: "docs" });
+    const before = fake.requests.length;
+    for (const access of [
+      { kind: "Supers" },
+      { kind: "fleet_supers" },
+      { kind: "Fleet-Supers" },
+      { kind: "supers " },
+      { kind: "supers", permissions: [] },
+      { kind: "fleet-supers", extra: 1 },
+      { kind: "unknown", rawKind: "supers", raw: { kind: "supers" } },
+    ]) {
+      const e1 = await rejectsWith(kb.create({ name: "x", access }), Err.GatewayInvalidArgumentError);
+      assert.ok(e1.message.includes("fleet-supers") && e1.message.includes("supers"), e1.message);
+      await rejectsWith(kb.update(made.id, '"1"', { access }), Err.GatewayInvalidArgumentError);
+    }
+    assert.strictEqual(fake.requests.length, before);
+  });
+});
+
+test("a gateway that predates the internal kinds answers 400: GatewayAccessRefusedError, nothing changed", async () => {
+  await withAdmin(async ({ fake, kb }) => {
+    fake.internalAccessUnsupported = true;
+    for (const kind of INTERNAL_KINDS) {
+      const err = await rejectsWith(kb.create({ name: `x-${kind}`, access: { kind } }), Err.GatewayAccessRefusedError);
+      assert.ok(err instanceof Err.GatewayInvalidRequestError);
+      assert.strictEqual(err.status, 400);
+    }
+    assert.strictEqual(fake.knowledgeBases.length, 0);
+    // public and private still work there
+    const made = await kb.create({ name: "docs", access: { kind: "public" } });
+    const v = await kb.detail(made.id);
+    await rejectsWith(kb.update(made.id, v.etag, { access: { kind: "supers" } }), Err.GatewayAccessRefusedError);
+    assert.deepStrictEqual((await kb.detail(made.id)).kb.access, { kind: "public" });
+  });
+});
+
+test("write side refuses an inherited kind (with or without own keys) for every kind, before anything is sent", async () => {
+  await withAdmin(async ({ fake, kb }) => {
+    const made = await kb.create({ name: "docs" });
+    const before = fake.requests.length;
+    for (const kind of ["public", "private", ...INTERNAL_KINDS]) {
+      const bad = [
+        // the one own key is not kind: the inherited kind must not satisfy "exactly one key"
+        Object.assign(Object.create({ kind }), { permissions: ["employees-only"] }),
+        // no own keys at all, kind only inherited
+        Object.create({ kind }),
+        // kind as an accessor rather than a value
+        Object.defineProperty({}, "kind", { get: () => kind, enumerable: true }),
+        // a non-enumerable extra own key
+        Object.defineProperty({ kind }, "permissions", { value: [], enumerable: false }),
+      ];
+      for (const access of bad) {
+        await rejectsWith(kb.create({ name: "x", access }), Err.GatewayInvalidArgumentError);
+        await rejectsWith(kb.update(made.id, '"1"', { access }), Err.GatewayInvalidArgumentError);
+      }
+    }
+    assert.strictEqual(fake.requests.length, before);
   });
 });
 

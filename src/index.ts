@@ -273,6 +273,7 @@ export type {
   GatewayKnowledgeBaseList,
   GatewayKnowledgeBaseAccess,
   GatewayKnowledgeBaseAccessInput,
+  GatewayKnowledgeBaseAccessKind,
   GatewayKnowledgeBaseDetail,
   GatewayKnowledgeBaseVersion,
   GatewayKnowledgeBaseCreateRequest,
