@@ -1338,10 +1338,13 @@ test("refreshable: days for a token listed as not refreshable → GatewayTokenNo
     assert.strictEqual(error.reason, "not-refreshable");
     assert.strictEqual(rotatePosts(fake).length, 0);
     assert.strictEqual(fake.rotations, 0);
-    // A gateway that predates refreshable tokens lists none as refreshable, so it is never sent days it would ignore.
+    // A gateway that predates refreshable tokens says nothing about them, so it is never sent days.
     fake.refreshableServed = false;
-    await rejectsWith(core.gateway.tokens.rotate("laptop", { days: 30 }), Err.GatewayTokenNotRefreshableError);
+    await rejectsWith(core.gateway.tokens.rotate("laptop", { days: 30 }), Err.GatewayRefreshableUnsupportedError);
     assert.strictEqual(rotatePosts(fake).length, 0);
+    // Without days, a rotation there works as it always did.
+    const plain = await core.gateway.tokens.rotate("ci");
+    secrets.add(plain.token.token);
   });
 });
 
@@ -1422,11 +1425,45 @@ test("refreshable: setRefreshable refuses a pasted secret, an unknown token and 
   });
 });
 
-test("refreshable: a gateway that does not serve the route (a bare 404) → GatewayNotFoundError saying it may predate it", async () => {
+test("refreshable: a bare 404 on the PATCH (the route not served) → GatewayNotFoundError saying the gateway may predate it", async () => {
   await withCore(async (fake, core) => {
-    fake.refreshableServed = false;
+    fake.failNext({ method: "PATCH", status: 404 });
     const error = await rejectsWith(core.gateway.tokens.setRefreshable("laptop", true), Err.GatewayNotFoundError);
     assert.match(error.message, /predates refreshable tokens/);
+  });
+});
+
+test("refreshable: a web-global before 6.24.0 (no refreshable in the list) → GatewayRefreshableUnsupportedError, nothing sent", async () => {
+  await withCore(async (fake, core) => {
+    fake.refreshableServed = false;
+    for (const on of [true, false]) {
+      const error = await rejectsWith(core.gateway.tokens.setRefreshable("laptop", on), Err.GatewayRefreshableUnsupportedError);
+      assert.strictEqual(error.status, null);
+      assert.strictEqual(error.code, "refreshable-unsupported");
+    }
+    assert.strictEqual(tokenRequests(fake).filter((r) => r.method !== "GET").length, 0);
+  });
+});
+
+test("refreshable: 403 not-permitted reason scope-escalation on turning it on → GatewayTokenScopeNotCoveredError; off still works", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_wider_scope", [Gateway.Scopes.REGISTRY_PUSH], { id: "tok_wide", alias: "wide" });
+    const error = await rejectsWith(core.gateway.tokens.setRefreshable("wide", true), Err.GatewayTokenScopeNotCoveredError);
+    assert.ok(error instanceof Err.GatewayNotPermittedError);
+    assert.strictEqual(error.reason, "scope-escalation");
+    assert.match(error.message, /"wide"/);
+    assert.strictEqual(fake.issuedTokens().find((t) => t.id === "tok_wide").refreshable, false);
+    const off = await core.gateway.tokens.setRefreshable("wide", false);
+    assert.strictEqual(off.refreshable, false);
+  });
+});
+
+test("refreshable: 403 not-permitted reason scope-escalation on a rotate → GatewayTokenScopeNotCoveredError", async () => {
+  await withCore(async (fake, core) => {
+    fake.grantToken("b6pt_wider_rot", [Gateway.Scopes.REGISTRY_PUSH], { id: "tok_wide", alias: "wide" });
+    fake.failNext({ method: "POST", status: 403, body: { error: "not-permitted", reason: "scope-escalation", message: "m" } });
+    await rejectsWith(core.gateway.tokens.rotate("wide"), Err.GatewayTokenScopeNotCoveredError);
+    assert.strictEqual(fake.rotations, 0);
   });
 });
 
@@ -1505,9 +1542,19 @@ test("refreshable: create sends refreshable only when true, and the result says 
       Err.GatewayInvalidArgumentError
     );
     fake.refreshableServed = false;
-    const old = await core.gateway.tokens.create({ alias: "r5", scopes: [Gateway.Scopes.KB_READ], refreshable: true });
-    secrets.add(old.token);
-    assert.strictEqual(old.refreshable, false, "an older gateway ignores it, and the result says so");
+    const postsBefore = tokenRequests(fake).filter((r) => r.method === "POST").length;
+    await rejectsWith(
+      core.gateway.tokens.create({ alias: "r5", scopes: [Gateway.Scopes.KB_READ], refreshable: true }),
+      Err.GatewayRefreshableUnsupportedError
+    );
+    assert.strictEqual(
+      tokenRequests(fake).filter((r) => r.method === "POST").length,
+      postsBefore,
+      "a web-global before 6.24.0 is never asked for a refreshable mint (it would answer 503)"
+    );
+    const plain = await core.gateway.tokens.create({ alias: "r6", scopes: [Gateway.Scopes.KB_READ] });
+    secrets.add(plain.token);
+    assert.strictEqual(plain.refreshable, false, "an ordinary mint there still works");
   });
 });
 

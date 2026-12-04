@@ -1159,8 +1159,8 @@ export interface GatewayTokenCreateRequest {
   expiresAt?: string | null;
   /**
    * Mint the token refreshable, so a rotation may later set a new expiry. Sent only when `true`; left
-   * out or `false`, the token is not refreshable. A gateway that predates refreshable tokens ignores
-   * it, so read the result's `refreshable` for what was actually minted.
+   * out or `false`, the token is not refreshable. Against a gateway that does not offer refreshable
+   * tokens, `true` is refused before the mint is sent (`Err.GatewayRefreshableUnsupportedError`).
    * @lastreviewed null
    */
   refreshable?: boolean;

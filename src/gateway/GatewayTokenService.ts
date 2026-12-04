@@ -84,8 +84,9 @@ export class GatewayTokenService {
    *   not-permitted` with reason `expiry-exceeds-presenting` is
    *   {@link Err.GatewayTokenExpiryRefusedError}.
    *
-   * - `refreshable: true` is sent as given; anything but a boolean is refused unsent. The result's
-   *   `refreshable` says what was minted (`false` from a gateway that predates refreshable tokens).
+   * - `refreshable: true` is sent as given, after a list read shows the gateway offers refreshable
+   *   tokens ({@link Err.GatewayRefreshableUnsupportedError}, unsent, when it does not); anything but a
+   *   boolean is refused unsent.
    *
    * @throws {Err.GatewayInvalidArgumentError} before sending, for an empty or malformed alias or scope
    *   list, an expiry that is not a date, or a `refreshable` that is not a boolean
@@ -118,6 +119,10 @@ export class GatewayTokenService {
       throw new Err.GatewayInvalidArgumentError("Refreshable must be true or false.");
     }
     if (request.refreshable === true) {
+      // An older web-global refuses a refreshable mint with a 503 that would read as an unknown outcome;
+      // its list says nothing about the flag, so ask that first and refuse unsent.
+      const listed = await listSupport((method, path) => this.client.request(method, path));
+      requireRefreshableServed(listed.refreshableKnown);
       body.refreshable = true;
     }
     const what = `${Http.Methods.POST} ${Gateway.Paths.TOKENS}`;
@@ -203,6 +208,8 @@ export class GatewayTokenService {
    *   a whole number from 1 to `Gateway.MAX_REFRESH_DAYS`
    * @throws {Err.GatewayTokenNotRefreshableError} `days` was given for a token that is not refreshable
    * @throws {Err.GatewayTokenExpiryTooFarError} the gateway's clock puts the new expiry past its 365-day cap
+   * @throws {Err.GatewayTokenScopeNotCoveredError} the stored token lacks some of the target's scopes
+   * @throws {Err.GatewayRefreshableUnsupportedError} `days` was given and the gateway does not offer refreshable tokens
    * @throws {Err.GatewayNotFoundError} no token of the caller's has that id or alias
    * @throws {Err.GatewayTokenExpiredError} the target has expired (`400 invalid-request` reason `token-expired`)
    * @throws {Err.GatewayInvalidRequestError} the gateway refused the rotation (`400 invalid-request`)
@@ -230,7 +237,11 @@ export class GatewayTokenService {
     // revoking the old token and the replacement landing in the store; and ONE token read
     // (`seq.token()`), so `current`, the token the rotate presents and the store's `expected` agree.
     return this.client.sequence(async (seq) => {
-      const target = pick(await listVia(seq.request), wanted);
+      const listed = await listSupport(seq.request);
+      const target = pick(listed.tokens, wanted);
+      if (days !== undefined) {
+        requireRefreshableServed(listed.refreshableKnown);
+      }
       if (days !== undefined && !target.refreshable) {
         throw new Err.GatewayTokenNotRefreshableError(
           `The token "${target.alias}" is not refreshable, so its rotation cannot set a new expiry; nothing was rotated.`
@@ -320,6 +331,8 @@ export class GatewayTokenService {
    *   rotated between the list and the change (a coded 404), or the gateway does not serve the route
    *   (a bare 404: one that predates refreshable tokens)
    * @throws {Err.GatewayTokenAmbiguousError} it matches one token's id and another's alias
+   * @throws {Err.GatewayRefreshableUnsupportedError} the gateway does not offer refreshable tokens; nothing sent
+   * @throws {Err.GatewayTokenScopeNotCoveredError} turning it on, the stored token lacks some of the target's scopes
    * @throws {Err.GatewayUnexpectedResponseError} the answer is not the one the contract describes; the
    *   flag may have changed
    * @lastreviewed null
@@ -330,12 +343,23 @@ export class GatewayTokenService {
       throw new Err.GatewayInvalidArgumentError("Refreshable must be true or false.");
     }
     return this.client.sequence(async (seq) => {
-      const target = pick(await listVia(seq.request), wanted);
+      const listed = await listSupport(seq.request);
+      const target = pick(listed.tokens, wanted);
+      requireRefreshableServed(listed.refreshableKnown);
       const path = `${Gateway.Paths.TOKENS}/${encodeURIComponent(target.id)}`;
       const what = `${Http.Methods.PATCH} ${path}`;
       const answer = await seq.request(Http.Methods.PATCH, path, { body: { refreshable } }).catch((error: unknown) => {
         // The token was just listed. A gateway serving the route answers a missing token with a coded
         // 404 (`not-found`); a bare 404 means the route itself is not served.
+        if (
+          error instanceof Err.GatewayNotPermittedError &&
+          error.code === "not-permitted" &&
+          error.reason === "scope-escalation"
+        ) {
+          throw new Err.GatewayTokenScopeNotCoveredError(
+            `${what}: the token making the request does not hold every scope of the token "${target.alias}", so it may not make it refreshable (403 not-permitted)`
+          );
+        }
         if (error instanceof Err.GatewayNotFoundError) {
           throw new Err.GatewayNotFoundError(
             error.code === null
@@ -376,19 +400,43 @@ type Send = (method: string, path: string, options?: GatewayRequestOptions) => P
  * @lastreviewed null
  */
 async function listVia(send: Send): Promise<GatewayTokenSummary[]> {
+  return (await listSupport(send)).tokens;
+}
+
+/**
+ * `GET /api/v1/tokens`, parsed, and whether the gateway serves refreshable tokens: it does when every
+ * entry carries a boolean `refreshable` (a gateway whose web-global predates contract 6.24.0 leaves the
+ * member out). The list always holds the presenting token, so it is never empty.
+ * @lastreviewed null
+ */
+async function listSupport(send: Send): Promise<{ tokens: GatewayTokenSummary[]; refreshableKnown: boolean }> {
   const what = `${Http.Methods.GET} ${Gateway.Paths.TOKENS}`;
   const body = await send(Http.Methods.GET, Gateway.Paths.TOKENS);
   const tokens = isObject(body) ? body.tokens : undefined;
   if (!Array.isArray(tokens)) {
     throw unexpected(what, "is not the token list the contract describes");
   }
-  return tokens.map((entry) => {
+  const summaries = tokens.map((entry) => {
     const summary = toSummary(entry);
     if (!summary) {
       throw unexpected(what, "lists a token that is not shaped as the contract describes");
     }
     return summary;
   });
+  const refreshableKnown = tokens.length > 0 && tokens.every((entry) => isObject(entry) && "refreshable" in entry);
+  return { tokens: summaries, refreshableKnown };
+}
+
+/**
+ * Refuse, before anything is sent, a request about refreshable tokens to a gateway that does not serve them.
+ * @lastreviewed null
+ */
+function requireRefreshableServed(refreshableKnown: boolean): void {
+  if (!refreshableKnown) {
+    throw new Err.GatewayRefreshableUnsupportedError(
+      "The gateway does not offer refreshable tokens: its token list says nothing about them (web-global contract 6.24.0 adds them). Nothing was sent."
+    );
+  }
 }
 
 /**
@@ -454,6 +502,11 @@ function explainMintRefusal(requested: string | null | undefined): (error: unkno
       if (error.reason === "not-refreshable") {
         throw new Err.GatewayTokenNotRefreshableError(
           `${error.message.split(": ")[0]}: the token is not refreshable, so its rotation cannot set a new expiry (403 not-permitted)`
+        );
+      }
+      if (error.reason === "scope-escalation") {
+        throw new Err.GatewayTokenScopeNotCoveredError(
+          `${error.message.split(": ")[0]}: the token making the request does not hold every scope of the token being changed (403 not-permitted)`
         );
       }
       if (error.reason === "expiry-too-far") {

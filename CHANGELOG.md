@@ -16,11 +16,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   once-retried request; without `days` the end date is kept, as before. `setRefreshable(idOrAlias, on)` turns a
   token's `refreshable` flag on or off (`PATCH /api/v1/tokens/{id}`) and returns
   `GatewayTokenRefreshableResult` (`refreshable`, `was`, `current`). `create({ …, refreshable: true })` mints a
-  refreshable token; the result's `refreshable` says what was minted (a gateway that predates it ignores the field). New typed errors:
+  refreshable token. New typed errors:
   `Err.GatewayTokenNotRefreshableError` (`403 not-permitted` reason `not-refreshable`, also thrown unsent when the
   list says the token is not refreshable) and `Err.GatewayTokenExpiredError` (`400 invalid-request` reason
   `token-expired`, a `GatewayInvalidRequestError`) and `Err.GatewayTokenExpiryTooFarError` (`403 not-permitted`
-  reason `expiry-too-far`: past the 365-day cap by the gateway's clock). Needs web-global contract 6.24.0.
+  reason `expiry-too-far`: past the 365-day cap by the gateway's clock, with 5 minutes' grace),
+  `Err.GatewayTokenScopeNotCoveredError` (`403 not-permitted` reason `scope-escalation`: turning the flag on, or
+  rotating, through a token that lacks some of the target's scopes) and `Err.GatewayRefreshableUnsupportedError`
+  (local: the token list carries no `refreshable`, so the gateway's web-global predates contract 6.24.0; a
+  refreshable mint, a rotation with `days` and `setRefreshable` are refused before anything is sent, where that
+  web-global would answer `503 registry-unavailable`). Needs web-global contract 6.24.0.
   `FakeGateway` serves all of it (`refreshableServed` simulates a
   gateway without them).
 

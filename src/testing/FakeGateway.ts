@@ -247,8 +247,9 @@ export class FakeGateway {
   selfRotationRetryRefused = false;
 
   /**
-   * When `false`, simulates a gateway that predates refreshable tokens: `PATCH /api/v1/tokens/{id}` is
-   * `404`, a rotation ignores any `expiresAt`, and the list still says `refreshable: false`.
+   * When `false`, simulates a gateway whose web-global predates refreshable tokens (contract 6.24.0): the
+   * list and the mint/rotate answers leave `refreshable` out, and `PATCH /api/v1/tokens/{id}`, a mint asking
+   * for `refreshable: true` and a rotation with an `expiresAt` are `503 registry-unavailable`, nothing changed.
    * @lastreviewed null
    */
   refreshableServed = true;
@@ -1041,7 +1042,11 @@ export class FakeGateway {
           });
           return;
         }
-        const refreshable = this.refreshableServed && request.refreshable === true;
+        if (request.refreshable === true && !this.refreshableServed) {
+          sendJson(res, 503, { error: "registry-unavailable", message: "web-global predates refreshable tokens." });
+          return;
+        }
+        const refreshable = request.refreshable === true;
         sendJson(res, 201, this.mint(caller.owner, alias, scopes, createdAt, expiresAt, refreshable));
         return;
       }
@@ -1061,14 +1066,21 @@ export class FakeGateway {
       return;
     }
     if (rest.length === 1 && method === "PATCH" && !this.refreshableServed) {
-      // A gateway without the route: a bare 404, no contract body.
-      res.writeHead(404).end();
+      sendJson(res, 503, { error: "registry-unavailable", message: "web-global predates refreshable tokens." });
       return;
     }
     if (rest.length === 1 && method === "PATCH") {
       const request = parseObject(body) ?? {};
       if (typeof request.refreshable !== "boolean") {
         sendJson(res, 400, { error: "invalid-request", message: "refreshable must be true or false." });
+        return;
+      }
+      if (request.refreshable && target.scopes.some((s) => !caller.scopes.includes(s))) {
+        sendJson(res, 403, {
+          error: "not-permitted",
+          reason: "scope-escalation",
+          message: "The presenting token does not cover the target's scopes.",
+        });
         return;
       }
       target.refreshable = request.refreshable;
@@ -1100,7 +1112,11 @@ export class FakeGateway {
       }
       const request = parseObject(body) ?? {};
       let newExpiry: string | null = target.expiresAt;
-      if (request.expiresAt !== undefined && this.refreshableServed) {
+      if (request.expiresAt !== undefined && !this.refreshableServed) {
+        sendJson(res, 503, { error: "registry-unavailable", message: "web-global predates refreshable tokens." });
+        return;
+      }
+      if (request.expiresAt !== undefined) {
         if (typeof request.expiresAt !== "string" || Number.isNaN(Date.parse(request.expiresAt))) {
           sendJson(res, 400, { error: "invalid-request", message: "expiresAt is not a date." });
           return;

@@ -306,7 +306,7 @@ await core.gateway.tokens.revoke("ci"); // id or alias → { id, alias, revokedC
 await core.gateway.tokens.rotate("laptop"); // → { replaced, token, rotatedCurrent }
 await core.gateway.tokens.rotate("ci", { days: 90 }); // a refreshable token only: the replacement expires 90 days from now
 await core.gateway.tokens.setRefreshable("ci", true); // → { id, alias, refreshable, was, current }
-await core.gateway.tokens.create({ alias: "ci", scopes: ["kb:read"], refreshable: true }); // minted refreshable; check the result's `refreshable`
+await core.gateway.tokens.create({ alias: "ci", scopes: ["kb:read"], refreshable: true }); // minted refreshable
 ```
 
 - An id or alias is trimmed and resolved through `list()` first: no match is `GatewayNotFoundError`,
@@ -369,7 +369,12 @@ await core.gateway.tokens.create({ alias: "ci", scopes: ["kb:read"], refreshable
   the gateway predates refreshable tokens when it is bare, and that the token was revoked or rotated
   meanwhile when it carries a `not-found` code; the message says which. A new expiry past the gateway's
   365-day cap (by its clock, with 5 minutes' grace: `days` is computed from this machine's) is `GatewayTokenExpiryTooFarError`
-  (reason `expiry-too-far`). Mint and rotate results carry `refreshable` too. The routes are web-global
+  (reason `expiry-too-far`). Turning the flag on (or rotating) through a token that does not hold every
+  scope of the target is `GatewayTokenScopeNotCoveredError` (`403 not-permitted` reason `scope-escalation`);
+  turning it off is never refused that way. A gateway whose web-global predates 6.24.0 lists no
+  `refreshable` at all (and would answer the new calls `503 registry-unavailable`), so a refreshable
+  mint, `rotate` with `days` and `setRefreshable` there throw `GatewayRefreshableUnsupportedError`
+  before sending. Mint and rotate results carry `refreshable` too. The routes are web-global
   contract 6.24.0 (CU-1k5g91btqvr).
 - **Revoking the stored token** is allowed. The result says `revokedCurrent: true` and the stored
   (now dead) token is left in place; what to do next is the consumer's call.

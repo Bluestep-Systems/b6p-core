@@ -930,7 +930,7 @@ export namespace Err {
   export class GatewayNotPermittedError extends GatewayError {
     /**
      * The `reason` the response body gave (`expiry-exceeds-presenting`, `restricted-mints-disabled`,
-     * `rewrite-not-permitted`, `not-refreshable`, `expiry-too-far`, or a
+     * `rewrite-not-permitted`, `not-refreshable`, `expiry-too-far`, `scope-escalation`, or a
      * value this version does not know), or `null` when it gave none.
      * @lastreviewed null
      */
@@ -1022,6 +1022,33 @@ export namespace Err {
     constructor(message: string) {
       super(message, "not-permitted", "not-refreshable");
       this.name = "GatewayTokenNotRefreshableError";
+    }
+  }
+
+  /**
+   * `403 not-permitted` with reason `scope-escalation` on turning a token's `refreshable` flag on, or on
+   * rotating it: the token making the request does not hold every scope of the token being changed.
+   * Turning the flag off is never refused this way. Nothing was changed.
+   * @lastreviewed null
+   */
+  export class GatewayTokenScopeNotCoveredError extends GatewayNotPermittedError {
+    constructor(message: string) {
+      super(message, "not-permitted", "scope-escalation");
+      this.name = "GatewayTokenScopeNotCoveredError";
+    }
+  }
+
+  /**
+   * The gateway does not offer refreshable tokens (its web-global predates contract 6.24.0): the
+   * caller's token list says nothing about `refreshable`. Thrown before anything is sent, for a
+   * refreshable mint, a rotation with a new lifetime or a change of the flag. Local: `status` is
+   * `null`, `code` `refreshable-unsupported`. Nothing was sent or changed.
+   * @lastreviewed null
+   */
+  export class GatewayRefreshableUnsupportedError extends GatewayError {
+    constructor(message: string) {
+      super(message, null, "refreshable-unsupported");
+      this.name = "GatewayRefreshableUnsupportedError";
     }
   }
 
