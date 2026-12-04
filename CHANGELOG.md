@@ -15,7 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   choices, 30/60/90/180/365), sent as `expiresAt` on the same idempotent,
   once-retried request; without `days` the end date is kept, as before. `setRefreshable(idOrAlias, on)` turns a
   token's `refreshable` flag on or off (`PATCH /api/v1/tokens/{id}`) and returns
-  `GatewayTokenRefreshableResult` (`refreshable`, `was`, `current`). New typed errors:
+  `GatewayTokenRefreshableResult` (`refreshable`, `was`, `current`). `create({ …, refreshable: true })` mints a
+  refreshable token; the result's `refreshable` says what was minted (a gateway that predates it ignores the field). New typed errors:
   `Err.GatewayTokenNotRefreshableError` (`403 not-permitted` reason `not-refreshable`, also thrown unsent when the
   list says the token is not refreshable) and `Err.GatewayTokenExpiredError` (`400 invalid-request` reason
   `token-expired`, a `GatewayInvalidRequestError`) and `Err.GatewayTokenExpiryTooFarError` (`403 not-permitted`

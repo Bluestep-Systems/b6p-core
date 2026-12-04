@@ -1041,7 +1041,8 @@ export class FakeGateway {
           });
           return;
         }
-        sendJson(res, 201, this.mint(caller.owner, alias, scopes, createdAt, expiresAt, false));
+        const refreshable = this.refreshableServed && request.refreshable === true;
+        sendJson(res, 201, this.mint(caller.owner, alias, scopes, createdAt, expiresAt, refreshable));
         return;
       }
       notFound();

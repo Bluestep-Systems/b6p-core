@@ -1482,6 +1482,35 @@ test("refreshable: a null refreshable is off-contract on a list entry, and on a 
   });
 });
 
+test("refreshable: create sends refreshable only when true, and the result says what was minted", async () => {
+  await withCore(async (fake, core) => {
+    const on = await core.gateway.tokens.create({ alias: "r1", scopes: [Gateway.Scopes.KB_READ], refreshable: true });
+    secrets.add(on.token);
+    const off = await core.gateway.tokens.create({ alias: "r2", scopes: [Gateway.Scopes.KB_READ], refreshable: false });
+    secrets.add(off.token);
+    const none = await core.gateway.tokens.create({ alias: "r3", scopes: [Gateway.Scopes.KB_READ] });
+    secrets.add(none.token);
+    const bodies = tokenRequests(fake)
+      .filter((r) => r.method === "POST")
+      .map((r) => JSON.parse(r.body));
+    assert.deepStrictEqual(
+      bodies.map((b) => b.refreshable),
+      [true, undefined, undefined]
+    );
+    assert.deepStrictEqual([on.refreshable, off.refreshable, none.refreshable], [true, false, false]);
+    const listed = await core.gateway.tokens.list();
+    assert.strictEqual(listed.find((t) => t.alias === "r1").refreshable, true);
+    await rejectsWith(
+      core.gateway.tokens.create({ alias: "r4", scopes: [Gateway.Scopes.KB_READ], refreshable: "yes" }),
+      Err.GatewayInvalidArgumentError
+    );
+    fake.refreshableServed = false;
+    const old = await core.gateway.tokens.create({ alias: "r5", scopes: [Gateway.Scopes.KB_READ], refreshable: true });
+    secrets.add(old.token);
+    assert.strictEqual(old.refreshable, false, "an older gateway ignores it, and the result says so");
+  });
+});
+
 test("refreshable: a PATCH answer naming another token is no confirmation", async () => {
   await withCore(async (fake, core) => {
     fake.route({

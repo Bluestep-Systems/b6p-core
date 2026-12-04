@@ -306,6 +306,7 @@ await core.gateway.tokens.revoke("ci"); // id or alias → { id, alias, revokedC
 await core.gateway.tokens.rotate("laptop"); // → { replaced, token, rotatedCurrent }
 await core.gateway.tokens.rotate("ci", { days: 90 }); // a refreshable token only: the replacement expires 90 days from now
 await core.gateway.tokens.setRefreshable("ci", true); // → { id, alias, refreshable, was, current }
+await core.gateway.tokens.create({ alias: "ci", scopes: ["kb:read"], refreshable: true }); // minted refreshable; check the result's `refreshable`
 ```
 
 - An id or alias is trimmed and resolved through `list()` first: no match is `GatewayNotFoundError`,

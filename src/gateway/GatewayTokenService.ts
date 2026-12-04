@@ -84,8 +84,11 @@ export class GatewayTokenService {
    *   not-permitted` with reason `expiry-exceeds-presenting` is
    *   {@link Err.GatewayTokenExpiryRefusedError}.
    *
+   * - `refreshable: true` is sent as given; anything but a boolean is refused unsent. The result's
+   *   `refreshable` says what was minted (`false` from a gateway that predates refreshable tokens).
+   *
    * @throws {Err.GatewayInvalidArgumentError} before sending, for an empty or malformed alias or scope
-   *   list, or an expiry that is not a date
+   *   list, an expiry that is not a date, or a `refreshable` that is not a boolean
    * @throws {Err.GatewayInvalidRequestError} the gateway rejected the request (`400 invalid-request`)
    * @throws {Err.GatewayScopeEscalationError} a scope the presenting token lacks was asked for
    * @throws {Err.GatewayAliasTakenError} another of the caller's tokens has the alias
@@ -110,6 +113,12 @@ export class GatewayTokenService {
         );
       }
       body.expiresAt = request.expiresAt;
+    }
+    if (request.refreshable !== undefined && typeof request.refreshable !== "boolean") {
+      throw new Err.GatewayInvalidArgumentError("Refreshable must be true or false.");
+    }
+    if (request.refreshable === true) {
+      body.refreshable = true;
     }
     const what = `${Http.Methods.POST} ${Gateway.Paths.TOKENS}`;
     const answer = await outcomeUnknownOnUnavailable(

@@ -1157,6 +1157,13 @@ export interface GatewayTokenCreateRequest {
    * @lastreviewed null
    */
   expiresAt?: string | null;
+  /**
+   * Mint the token refreshable, so a rotation may later set a new expiry. Sent only when `true`; left
+   * out or `false`, the token is not refreshable. A gateway that predates refreshable tokens ignores
+   * it, so read the result's `refreshable` for what was actually minted.
+   * @lastreviewed null
+   */
+  refreshable?: boolean;
 }
 
 /**
