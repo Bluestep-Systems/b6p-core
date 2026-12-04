@@ -301,6 +301,12 @@ number to make the check pass** — tag the JSDoc instead.
   npm, then creates the GitHub Release from that CHANGELOG block, titled with the tag message's
   first line. A Release made by hand first is left as is. Pushing tags without a Release step is
   how the Releases page stopped at v0.5.0 while npm reached 0.7.0.
+- **Release notes**: user-facing release notes live only in the `releases-ai-dev-kit` knowledge base
+  (component `b6p-core`), written with `/platform-tools:release-notes b6p-core vX.Y.Z`: never in README
+  changelogs, GitHub Release bodies (those stay the CHANGELOG block), ClickUp or chat. Whoever pushes the
+  version tag writes them right after, once `publish.yml` has published: a release with user-facing changes
+  is not finished until its article is pushed; one with none gets no article. The knowledge base is public:
+  no PR numbers, CU ids or customer names.
 - **Feedback-pipeline lifecycle**: when a fix has actually shipped, comment on the reporting ClickUp
   task and move it to **"check on 20"**. **Never close tasks directly** — a pass closes via the
   resolution-note email flow, a fail returns on the "rejected fix" lane with the failing check cited.
