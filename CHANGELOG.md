@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-04
+
 ### Added
 
 - **Knowledge-base access kinds `fleet-supers` and `supers`** (ClickUp CU-1k5g91btrwx; web-global contract 6.26.0,
