@@ -96,6 +96,7 @@ function makeService(options = {}) {
   const service = new GitCredentialService({
     logger,
     token: { token: async () => ("token" in options ? options.token : TOKEN) },
+    signIns: options.signIns,
     gatewayUrl: async () => options.gatewayUrl ?? GATEWAY,
     hosts,
     resets,
@@ -230,6 +231,29 @@ test("a gateway configured over loopback http, or unusable, is not on the list",
   assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "gw.example:8443" })), ANSWER);
   assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "gw.example" })), "");
   assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "gw.example:8443:443" })), "");
+});
+
+test("1.9.1: a sign-in's token is answered for the configured gateway only when its record names that gateway", async () => {
+  const record = (gateway) => ({
+    read: async () => ({ token: TOKEN, signIn: { gateway, tokenId: "tok_1", alias: "b6p on box 2026-12-05 14:03" } }),
+  });
+  const gw = req({ protocol: "https", host: "gateway.bluestep.net" });
+  // Its own gateway: answered.
+  assert.strictEqual(
+    await makeService({ signIns: record("https://gateway.bluestep.net") }).service.answer("get", gw),
+    ANSWER
+  );
+  // Another gateway's sign-in (mid-switch, or gatewayUrl changed by hand): nothing.
+  const other = makeService({ signIns: record("https://gateway.myassn.com") });
+  assert.strictEqual(await other.service.answer("get", gw), "");
+  // A tenant host a pull recorded is as before.
+  await other.hosts.record(`https://${TENANT}/files/1/`);
+  assert.strictEqual(await other.service.answer("get", req({ protocol: "https", host: TENANT })), ANSWER);
+  // A pasted token (no record) is as before.
+  assert.strictEqual(
+    await makeService({ signIns: { read: async () => ({ token: TOKEN, signIn: null }) } }).service.answer("get", gw),
+    ANSWER
+  );
 });
 
 test("a tenant host is answered once a pull recorded it; an http or credentialed URL is never recorded", async () => {

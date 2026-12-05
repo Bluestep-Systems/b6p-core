@@ -29,6 +29,8 @@ import { SchemaService } from "./schema/SchemaService";
 import type { GatewaySignInStore, GatewayTokenSource, GatewayTokenStore } from "./providers";
 import { Gateway } from "./constants/Gateway";
 import { SettingsKeys } from "./constants/SettingsKeys";
+import { SharedFilePersistence } from "./persistence/SharedFilePersistence";
+import { writeRecoveryFile } from "./gateway/GatewaySecretRecovery";
 
 const NOOP_ORG_CACHE_SETTINGS: OrgCacheSettings = {
   getParsedAnyDomainOverrideUrl: () => null,
@@ -85,6 +87,7 @@ function gatewaySignInStoreFrom(auth: AuthProvider<AuthParams>, persistence: Per
       return typeof value === "string" ? value : undefined;
     },
     recordRenewAttempt: (at: string): Promise<void> => persistence.set(PublicKeys.GATEWAY_RENEWAL, at),
+    setGatewayUrl: (url: string): Promise<void> => persistence.set(`settings.${SettingsKeys.GATEWAY_URL}`, url),
   };
   if (auth instanceof BearerAuthProvider) {
     return {
@@ -285,6 +288,11 @@ export class B6PCore {
       gatewayTokenStore: gatewayTokenStoreFrom(this.auth),
       gatewaySignIn: gatewaySignInStoreFrom(this.auth, this.persistence),
       gatewayUrl,
+      // A secret received but not stored is kept in a 0600 file beside the store, when the store is b6p's own files.
+      recoverSecret:
+        persistence instanceof SharedFilePersistence
+          ? (secret: string) => writeRecoveryFile(persistence.directory, secret)
+          : undefined,
       fetchFn: providers.fetchFn ?? globalThis.fetch.bind(globalThis),
     });
 
@@ -293,6 +301,7 @@ export class B6PCore {
     this.gitCredential = new GitCredentialService({
       ...platform,
       token: gatewayTokenFrom(this.auth),
+      signIns: gatewaySignInStoreFrom(this.auth, this.persistence),
       gatewayUrl,
       hosts: this.gitCredentialHosts,
       resets: new GitCredentialResets(this.persistence),

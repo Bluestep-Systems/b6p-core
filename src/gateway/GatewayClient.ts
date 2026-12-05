@@ -210,6 +210,13 @@ export interface GatewayMcpProbe {
 export interface GatewayPin {
   origin: string;
   signal?: AbortSignal;
+  /**
+   * `true` when the caller named `origin` itself (a device sign-in to a gateway other than the configured one):
+   * the configured gateway need not match it. Only anonymous requests may use such a pin; a request carrying a token
+   * is refused unsent.
+   * @lastreviewed null
+   */
+  target?: boolean;
 }
 
 /**
@@ -536,6 +543,7 @@ export class GatewayClient {
       );
     }
     const token = await this.requireToken();
+    await this.requireOwnGateway(token, origin);
     return { [Http.Headers.AUTHORIZATION]: `${AuthTypes.BEARER_PREFIX}${token}` };
   }
 
@@ -617,7 +625,8 @@ export class GatewayClient {
     body?: JsonValue,
     pin?: Partial<GatewayPin>
   ): Promise<GatewayAnonymousResponse> {
-    const fixed = pin?.origin === undefined ? undefined : { origin: pin.origin, signal: pin.signal };
+    const fixed =
+      pin?.origin === undefined ? undefined : { origin: pin.origin, signal: pin.signal, target: pin.target };
     return this.queue(
       async () => {
         const exchange = await this.sendRaw(
@@ -672,9 +681,12 @@ export class GatewayClient {
    * another.
    * @lastreviewed null
    */
-  private async pinnedOrigin(pin: { origin?: string }): Promise<string> {
+  private async pinnedOrigin(pin: { origin?: string; target?: boolean }): Promise<string> {
     if (pin.origin === undefined) {
       return this.origin();
+    }
+    if (pin.target === true) {
+      return parseGatewayOrigin(pin.origin);
     }
     let now: string | null;
     try {
@@ -758,6 +770,7 @@ export class GatewayClient {
       }
     }
     const token = await this.requireToken();
+    await this.requireOwnGateway(token, origin);
     return { Authorization: `${AuthTypes.BEARER_PREFIX}${token}` };
   }
 
@@ -824,6 +837,25 @@ export class GatewayClient {
       }
       return textAnswer(first, path);
     });
+  }
+
+  /**
+   * Refuse, unsent, to present the stored token to `origin` when a device sign-in on another gateway made it: a
+   * token is sent only to the gateway that made it. A sign-in to another gateway stores its token before it makes
+   * that gateway the configured one, so in between, and after a manual `gatewayUrl` change, the configured gateway
+   * gets nothing. A pasted token (no record) and a token that is not the stored one are not checked here.
+   * @throws {Err.GatewayConfigError} the stored token belongs to another gateway
+   * @lastreviewed null
+   */
+  private async requireOwnGateway(token: string, origin: string): Promise<void> {
+    // A context built without a sign-in store (a consumer's own, or a spec's) has no sign-in records to honour.
+    const signIns = this.ctx.gatewaySignIn as GatewayContext["gatewaySignIn"] | undefined;
+    const stored = signIns === undefined ? undefined : await signIns.read();
+    if (stored !== undefined && stored.token === token && stored.signIn !== null && stored.signIn.gateway !== origin) {
+      throw new Err.GatewayConfigError(
+        "The stored token was made by a sign-in on another gateway, so b6p does not send it to the configured one; nothing was sent. Sign in to the configured gateway, or set gatewayUrl back to the one that made it."
+      );
+    }
   }
 
   private async requireToken(): Promise<string> {
@@ -950,7 +982,13 @@ export class GatewayClient {
     if (options.headers) {
       checkExtraHeaders(options.headers);
     }
+    if (pin?.target === true) {
+      throw new Err.GatewayConfigError(
+        "A request carrying a token was asked for on a gateway that is not the configured one; nothing was sent."
+      );
+    }
     const token = await readToken();
+    await this.requireOwnGateway(token, url.origin);
     const what = redactTokenShapes(`${method} ${url.pathname}${url.search}`, token);
 
     // The caller's headers go first, so the client's own (already refused above) could never be overridden.

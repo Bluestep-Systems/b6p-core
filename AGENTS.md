@@ -122,6 +122,12 @@ are load-bearing rather than stylistic — each records something this repo undi
   with `expectedToken`. Every token in any poll answer is stored or handed back, an abort included (stored, replaced
   token left live, said plainly). Server text is shape-checked before it is stored or logged, and only the contract's
   error codes are passed on. Lifetimes and waits use `performance.now()`, never the wall clock.
+  A sign-in to another gateway (`login({ gateway })`) pins it as a target (anonymous only) and writes nothing to
+  the configuration before its token is stored; then token first, `setGatewayUrl` second, under the lock and
+  `deferSignals`. `GatewayClient` never presents the stored token to an origin other than its record's gateway.
+  The verification page is exactly `<origin>/device`; approval metadata is shape-checked against token shapes and
+  known scopes. Every `GatewayTokenStoreError` / unstored `GatewayOffContractTokenError` is thrown through
+  `keepUnstored` (a `0600` recovery file, its path on the error), and every rotation runs under `deferSignals`.
 - **`core.gateway.git` (`GatewayGit`) is pure-JS git (isomorphic-git, exact-pinned) and keeps four
   rules.** It runs only on gateway-supplied `gitUrl`s, with the bearer from `authHeadersFor(url)` on
   every request (a foreign origin throws first; a 3xx is `redirect-refused`, never followed; a response whose URL is off

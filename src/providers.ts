@@ -253,6 +253,13 @@ export interface GatewaySignInStore {
    */
   exclusive<T>(work: () => Promise<T>): Promise<T>;
   /**
+   * Make `url` the configured gateway (`gatewayUrl`). Called by a device sign-in to another gateway, under
+   * {@link exclusive}, only after its token is stored. Optional: without it, a sign-in to a gateway other than the
+   * configured one is refused before anything is sent.
+   * @lastreviewed null
+   */
+  setGatewayUrl?(url: string): Promise<void>;
+  /**
    * When a renewal was last attempted on this computer (ISO 8601), `undefined` when never.
    * @lastreviewed null
    */

@@ -4,11 +4,17 @@ import { Http } from "../constants/Http";
 import { Err } from "../Err";
 import type { GatewayStoredToken } from "../providers";
 import type { GatewayMintedToken, GatewaySignInAccount, GatewaySignInRecord, JsonObject, JsonValue } from "../types";
-import type { GatewayAnonymousResponse, GatewayClient, GatewayPin } from "./GatewayClient";
+import {
+  parseGatewayOrigin,
+  type GatewayAnonymousResponse,
+  type GatewayClient,
+  type GatewayPin,
+} from "./GatewayClient";
 import type { GatewayContext } from "./GatewayContext";
 import { containsTokenShape, gatewayTokenPrefixOf, gatewayTokenProblem, redactTokenShapes } from "./GatewayToken";
 import type { GatewayTokenService } from "./GatewayTokenService";
 import { listVia } from "./GatewayTokenService";
+import { deferSignals, keepUnstored } from "./GatewaySecretRecovery";
 
 const DAY_MS = 24 * 60 * 60 * 1_000;
 
@@ -40,6 +46,14 @@ export interface GatewaySignInCode {
  * @lastreviewed null
  */
 export interface GatewayLoginOptions {
+  /**
+   * The gateway to sign in to (`https://gateway.example.com`), when it is not the configured one (`b6p auth login
+   * --hostname`). The sign-in is pinned to it; nothing is written to the configuration until its token is stored,
+   * and then, under the sign-in lock, it becomes the configured `gatewayUrl` ({@link GatewayLoginResult.gatewayChanged}).
+   * Until then the configured gateway and the stored token are as they were. Defaults to the configured gateway.
+   * @lastreviewed null
+   */
+  gateway?: string;
   /**
    * Called once, when the gateway has given a code, before b6p starts waiting: print the code and the page (and
    * offer to open the page). b6p polls only after it returns.
@@ -150,6 +164,12 @@ export interface GatewayLoginResult {
    * @lastreviewed null
    */
   replaced: GatewayReplacedToken | null;
+  /**
+   * When the sign-in was to another gateway ({@link GatewayLoginOptions.gateway}): the configured gateway before
+   * (`null` when its setting was unusable) and now. `null` when the configured gateway did not change.
+   * @lastreviewed null
+   */
+  gatewayChanged: { from: string | null; to: string } | null;
 }
 
 /**
@@ -349,8 +369,25 @@ export class GatewaySignInService {
     const { signal } = options;
     // One origin for the whole sign-in: every request goes there, a changed setting is refused, and the record
     // names it.
-    const origin = await this.client.origin();
-    const pin: GatewayPin = { origin, signal };
+    // One origin for the whole sign-in: the configured gateway, or the one named in `options.gateway`, pinned as a
+    // target (anonymous requests only; the configuration is not touched until the token is stored).
+    let configured: string | null;
+    try {
+      configured = await this.client.origin();
+    } catch (error) {
+      if (options.gateway === undefined) {
+        throw error;
+      }
+      configured = null;
+    }
+    const origin = options.gateway === undefined ? (configured as string) : parseGatewayOrigin(options.gateway);
+    const switching = origin !== configured;
+    if (switching && this.ctx.gatewaySignIn.setGatewayUrl === undefined) {
+      throw new Err.GatewayConfigError(
+        "This b6p cannot make another gateway the configured one, so it cannot sign in to it; nothing was sent."
+      );
+    }
+    const pin: GatewayPin = switching ? { origin, signal, target: true } : { origin, signal };
     throwIfAborted(signal);
 
     const body: JsonObject = { client: Gateway.SignIn.CLIENT, host: hostLabel(options.host ?? os.hostname()) };
@@ -363,7 +400,7 @@ export class GatewaySignInService {
       body.platform = platform;
     }
 
-    const started = startedFrom(await this.ask(Gateway.Paths.DEVICE_LOGINS, body, pin));
+    const started = startedFrom(await this.ask(Gateway.Paths.DEVICE_LOGINS, body, pin), origin);
     // The code's lifetime is measured on a monotonic clock: a wall-clock step neither ends nor stretches it.
     const deadline = monotonic() + started.expiresIn * 1_000;
     await options.onCode({
@@ -398,13 +435,16 @@ export class GatewaySignInService {
       // A token in any answer is a minted secret: it is stored, or handed back in the error, never dropped.
       if (answered !== undefined && typeof answered.token === "string" && answered.token.length > 0) {
         if (answer.status === 200 && (answered.status === "approved" || answered.status === undefined)) {
-          return this.collect(answered, origin, what, signal);
+          return this.collect(answered, origin, switching ? configured : undefined, what, signal);
         }
-        throw new Err.GatewayOffContractTokenError(
-          `${what}: an answer that is not an approval (${answer.status}) carried a token; it was not stored. It stays live until it expires or is revoked on My Account.`,
-          "login",
-          answered.token,
-          false
+        throw keepUnstored(
+          this.ctx,
+          new Err.GatewayOffContractTokenError(
+            `${what}: an answer that is not an approval (${answer.status}) carried a token; it was not stored. It stays live until it expires or is revoked on My Account.`,
+            "login",
+            answered.token,
+            false
+          )
         );
       }
       if (answer.status === 200 && answered !== undefined) {
@@ -559,9 +599,12 @@ export class GatewaySignInService {
           if (!rotated.rotatedCurrent) {
             // Not reachable while `expectedToken` refuses another target; if it ever is, the secret is kept.
             return failed(
-              new Err.GatewayTokenStoreError(
-                "A token other than the stored one was rotated; its replacement is here, unstored.",
-                rotated.token
+              keepUnstored(
+                this.ctx,
+                new Err.GatewayTokenStoreError(
+                  "A token other than the stored one was rotated; its replacement is here, unstored.",
+                  rotated.token
+                )
               ),
               signIn.expiresAt
             );
@@ -646,13 +689,14 @@ export class GatewaySignInService {
   private async collect(
     body: JsonObject,
     origin: string,
+    switchedFrom: string | null | undefined,
     what: string,
     signal: AbortSignal | undefined
   ): Promise<GatewayLoginResult> {
     if (!signal?.aborted) {
-      return this.finish(body, origin, what, true);
+      return this.finish(body, origin, switchedFrom, what, true);
     }
-    const result = await this.finish(body, origin, what, false);
+    const result = await this.finish(body, origin, switchedFrom, what, false);
     const replaced =
       result.replaced === null
         ? ""
@@ -675,10 +719,23 @@ export class GatewaySignInService {
    * sign-in lock. Every received token is stored, or handed back in the error.
    * @lastreviewed null
    */
-  private async finish(body: JsonObject, origin: string, what: string, retire: boolean): Promise<GatewayLoginResult> {
+  private async finish(
+    body: JsonObject,
+    origin: string,
+    switchedFrom: string | null | undefined,
+    what: string,
+    retire: boolean
+  ): Promise<GatewayLoginResult> {
     const token = body.token as string;
     const problem = gatewayTokenProblem(token);
-    const tokenId = typeof body.tokenId === "string" && TOKEN_ID.test(body.tokenId) ? body.tokenId : null;
+    // Every piece of metadata is shown, logged or stored beside the token: none may carry a secret.
+    const tokenId =
+      typeof body.tokenId === "string" &&
+      TOKEN_ID.test(body.tokenId) &&
+      !containsTokenShape(body.tokenId) &&
+      !body.tokenId.includes(token)
+        ? body.tokenId
+        : null;
     const alias = aliasOf(body.alias);
     const account = accountOf(body.account);
     const expiresAt = body.expiresAt;
@@ -687,17 +744,20 @@ export class GatewaySignInService {
       tokenId === null ||
       alias === null ||
       !isStringArray(body.scopes) ||
-      !body.scopes.every((scope) => SCOPE.test(scope)) ||
+      !body.scopes.every((scope) => SCOPE.test(scope) && Gateway.Scopes.KNOWN.includes(scope)) ||
       !(expiresAt === null || (typeof expiresAt === "string" && !Number.isNaN(Date.parse(expiresAt)))) ||
       typeof body.refreshable !== "boolean" ||
       account === undefined
     ) {
       const why = problem === null ? "the rest of the answer was malformed" : `the token is not usable (${problem})`;
-      throw new Err.GatewayOffContractTokenError(
-        `${what}: the sign-in was approved and a token was sent, but ${why}; it was not stored. It stays live until it expires or is revoked on My Account.`,
-        "login",
-        token,
-        false
+      throw keepUnstored(
+        this.ctx,
+        new Err.GatewayOffContractTokenError(
+          `${what}: the sign-in was approved and a token was sent, but ${why}; it was not stored. It stays live until it expires or is revoked on My Account.`,
+          "login",
+          token,
+          false
+        )
       );
     }
     const record: GatewaySignInRecord = {
@@ -722,8 +782,29 @@ export class GatewaySignInService {
     let stored = false;
     try {
       return await this.ctx.gatewaySignIn.exclusive(async () => {
-        const previous = await this.ctx.gatewaySignIn.store(token, record);
-        stored = true;
+        // The store, and for a sign-in to another gateway the switch of the configured one, finish once begun: a
+        // signal waits until both are written. The token goes first: until the switch lands, the configured
+        // gateway gets nothing (a token is sent only to the gateway that made it), so no request ever carries the
+        // old token to the new gateway or the new token to the old one.
+        const previous = await deferSignals(async () => {
+          const before = await this.ctx.gatewaySignIn.store(token, record);
+          stored = true;
+          if (switchedFrom !== undefined) {
+            const setGatewayUrl = this.ctx.gatewaySignIn.setGatewayUrl;
+            try {
+              if (setGatewayUrl === undefined) {
+                throw new Error("this store cannot set the configured gateway");
+              }
+              await setGatewayUrl.call(this.ctx.gatewaySignIn, origin);
+            } catch (error) {
+              const why = redactTokenShapes(error instanceof Error ? error.message : String(error), token);
+              throw new Err.GatewayConfigError(
+                `Signed in and stored the token "${alias}", but the new gateway could not be made the configured one (${why}). Until it is, b6p sends that token nowhere: set gatewayUrl to the gateway you signed in to.`
+              );
+            }
+          }
+          return before;
+        });
         this.ctx.logger.info(redactTokenShapes(`Signed in to the gateway; stored the token "${alias}".`, token));
         let replaced: GatewayReplacedToken | null = null;
         if (previous !== undefined && previous.token !== token) {
@@ -747,6 +828,7 @@ export class GatewaySignInService {
           expiresAt,
           refreshable: record.refreshable,
           replaced,
+          gatewayChanged: switchedFrom === undefined ? null : { from: switchedFrom, to: origin },
         };
       });
     } catch (error) {
@@ -754,9 +836,12 @@ export class GatewaySignInService {
         throw error;
       }
       const why = redactTokenShapes(error instanceof Error ? error.message : String(error), token);
-      throw new Err.GatewayTokenStoreError(
-        redactTokenShapes(`Signed in as "${alias}", but the token could not be stored: ${why}`, token),
-        minted
+      throw keepUnstored(
+        this.ctx,
+        new Err.GatewayTokenStoreError(
+          redactTokenShapes(`Signed in as "${alias}", but the token could not be stored: ${why}`, token),
+          minted
+        )
       );
     }
   }
@@ -937,7 +1022,7 @@ interface Started {
  * The start's answer, checked, or the error it amounts to.
  * @lastreviewed null
  */
-function startedFrom(answer: GatewayAnonymousResponse): Started {
+function startedFrom(answer: GatewayAnonymousResponse, origin: string): Started {
   const { status, what } = answer;
   if (status === 404) {
     throw new Err.GatewayDeviceLoginError(
@@ -970,7 +1055,7 @@ function startedFrom(answer: GatewayAnonymousResponse): Started {
     typeof userCode !== "string" ||
     !/^[\x20-\x7e]{1,32}$/.test(userCode) ||
     typeof verificationUri !== "string" ||
-    !isPageUrl(verificationUri) ||
+    !isDevicePage(verificationUri, origin) ||
     typeof expiresIn !== "number" ||
     !Number.isInteger(expiresIn) ||
     expiresIn < 1 ||
@@ -1148,22 +1233,29 @@ function intervalOf(value: JsonValue | undefined): number | null {
 }
 
 /**
- * The page a code is typed on: an https URL (http only on loopback) with no credentials.
+ * The page a code is typed on, as the contract fixes it: exactly `<the pinned gateway's origin>/device` (https, or http
+ * only for a loopback gateway, which the origin's own rules allow), with no credentials, query or fragment. Anything
+ * else (another host, a path or query carrying the code) is an off-contract start, and the value is never shown.
  * @lastreviewed null
  */
-function isPageUrl(value: string): boolean {
+function isDevicePage(value: string, origin: string): boolean {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     return false;
   }
-  if (url.username || url.password) {
-    return false;
-  }
   return (
-    url.protocol === "https:" ||
-    (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))
+    url.origin === origin &&
+    (url.protocol === "https:" || url.protocol === "http:") &&
+    url.username === "" &&
+    url.password === "" &&
+    url.pathname === "/device" &&
+    url.search === "" &&
+    url.hash === "" &&
+    !value.includes("?") &&
+    !value.includes("#") &&
+    value === `${origin}/device`
   );
 }
 

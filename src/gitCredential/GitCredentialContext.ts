@@ -1,7 +1,7 @@
 import type { GitCredentialHosts } from "../cache/GitCredentialHosts";
 import type { GitCredentialResets } from "../cache/GitCredentialResets";
 import type { PlatformContext } from "../PlatformContext";
-import type { GatewayTokenSource } from "../providers";
+import type { GatewaySignInStore, GatewayTokenSource } from "../providers";
 import type { GitConfigRunner } from "./GitConfigRunner";
 
 /**
@@ -16,6 +16,12 @@ export interface GitCredentialContext extends PlatformContext {
    * @lastreviewed null
    */
   readonly token: GatewayTokenSource;
+  /**
+   * The stored token with its device sign-in record, so a sign-in's token is never handed to the configured gateway
+   * when its record names another. Optional: without it, every token is treated as pasted.
+   * @lastreviewed null
+   */
+  readonly signIns?: Pick<GatewaySignInStore, "read">;
   /**
    * The configured gateway origin (core config `settings.gatewayUrl`), unvalidated.
    * @lastreviewed null

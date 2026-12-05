@@ -1459,6 +1459,13 @@ export namespace Err {
      * @lastreviewed null
      */
     declare readonly replacement: GatewayMintedToken;
+    /**
+     * Where b6p kept the replacement because it could not store it: a new `0600` file
+     * (`~/.b6p/recovered-token-<timestamp>`) holding only the secret. `null` when none could be written (or the
+     * thrower has no folder for it). Show this path, not the secret.
+     * @lastreviewed null
+     */
+    recoveryFile: string | null = null;
     constructor(message: string, replacement: GatewayMintedToken) {
       super(message, null, "store-failed");
       this.name = "GatewayTokenStoreError";
@@ -1498,6 +1505,13 @@ export namespace Err {
      * @lastreviewed null
      */
     readonly stored: boolean;
+    /**
+     * When the secret was not stored: where b6p kept it, a new `0600` file (`~/.b6p/recovered-token-<timestamp>`)
+     * holding only the secret. `null` when it was stored, or no file could be written. Show this path, not the
+     * secret.
+     * @lastreviewed null
+     */
+    recoveryFile: string | null = null;
     constructor(message: string, operation: "create" | "rotate" | "login", secret: string, stored: boolean) {
       super(message, null, "off-contract");
       this.name = "GatewayOffContractTokenError";

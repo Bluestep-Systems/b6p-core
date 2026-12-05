@@ -201,5 +201,20 @@ export namespace Gateway {
     export const REGISTRY_PUSH = "registry:push";
     export const MCP = "mcp";
     export const TOKENS_SELF = "tokens:self";
+    export const KB_REWRITE = "kb:rewrite";
+    /**
+     * Every scope name the gateway issues. A device sign-in's approval naming anything else is off-contract.
+     * @lastreviewed null
+     */
+    export const KNOWN: readonly string[] = [
+      KB_READ,
+      KB_PUSH,
+      KB_MANAGE,
+      KB_REWRITE,
+      REGISTRY_READ,
+      REGISTRY_PUSH,
+      MCP,
+      TOKENS_SELF,
+    ];
   }
 }
