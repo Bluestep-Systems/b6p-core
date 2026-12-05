@@ -5,6 +5,7 @@ import { HttpClient } from "../network/HttpClient";
 import { Err } from "../Err";
 import { PublicKeys, PublicPersistanceMap } from "../persistence";
 import type { Persistence, Logger, Prompt } from "../providers";
+import { redactTokenShapes } from "../gateway/GatewayToken";
 
 /**
  * Minimal settings shape required by {@link OrgCache}.
@@ -74,7 +75,9 @@ export class OrgCache implements OrgCacheDisposable {
         // Nothing awaits `ready` at construction time, so a rejection here would be
         // an unhandled rejection that takes the process down — and would then make
         // every gated method reject for the rest of the process's life.
-        this.logger.warn(`OrgCache initial cleanup failed; continuing with the loaded cache: ${String(e)}`);
+        this.logger.warn(
+          redactTokenShapes(`OrgCache initial cleanup failed; continuing with the loaded cache: ${String(e)}`)
+        );
       });
   }
 
@@ -169,7 +172,7 @@ export class OrgCache implements OrgCacheDisposable {
     try {
       await this.cleanupOldEntries();
     } catch (e) {
-      this.logger.warn(`OrgCache scheduled cleanup failed; the cache is unchanged: ${String(e)}`);
+      this.logger.warn(redactTokenShapes(`OrgCache scheduled cleanup failed; the cache is unchanged: ${String(e)}`));
     }
   }
 
@@ -188,7 +191,11 @@ export class OrgCache implements OrgCacheDisposable {
         if (uniqueHosts.has(element.host)) {
           if (throwIfDuplicateExists) {
             this.isDebugMode() &&
-              console.error(`OrgCache contains duplicate host ${element.host}`, this.orgCacheMap.toJSON());
+              console.error(
+                redactTokenShapes(
+                  `OrgCache contains duplicate host ${element.host} ${JSON.stringify(this.orgCacheMap.toJSON())}`
+                )
+              );
             this.prompt?.error(`OrgCache is invalid!`);
             throw new Err.AlreadyAlertedError(`OrgCache contains duplicate host ${element.host}`);
           } else {
@@ -228,7 +235,11 @@ export class OrgCache implements OrgCacheDisposable {
       const orgWorker = OrgWorker.fromHost(element.host, HttpClient.getInstance().fetch.bind(HttpClient.getInstance()));
       if (!(await orgWorker.verifyU(u))) {
         this.isDebugMode() &&
-          console.error(`OrgCache entry for U ${u} with host ${element.host} is invalid`, this.orgCacheMap.toJSON());
+          console.error(
+            redactTokenShapes(
+              `OrgCache entry for U ${u} with host ${element.host} is invalid ${JSON.stringify(this.orgCacheMap.toJSON())}`
+            )
+          );
         removalSet.add(element.host);
       }
     }

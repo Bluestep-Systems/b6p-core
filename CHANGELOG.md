@@ -7,6 +7,28 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-05
+
+### Added
+
+- **Silent sessions** (ClickUp CU-1k5g91btxkt): `B6PProviders.silent: true` makes core use a logger and a progress
+  provider that write nothing (progress still runs every task, in order), for itself and everything it builds. For
+  a consumer whose stderr must carry only its own lines, such as b6p's MCP header helper: a warning about a
+  malformed cache entry or stored credential never reaches it.
+- **`mcpCheck` reports the token's scopes**: `scopes: { mcp, "kb:read" }`, established on the same single token read
+  as the verdict and the row. `kb:read` comes from the token's own row, or, without `tokens:self`, from a
+  knowledge-base listing (a 403 for the scope is `false`; a 401 is `token-invalid`; any other answer leaves the
+  check not established and is thrown). A consumer no longer reads the store a second time to tell `kb:read`.
+
+### Fixed
+
+- **No unhandled rejection from a stored entry that does not revive.** A malformed tagged value in the org cache or
+  the script-metadata store (a `ScriptKey` with an empty part) threw from the background load at construction, an
+  unhandled rejection that Node prints, error text included, under `--unhandled-rejections=warn`. The map is now
+  left empty, as on a failed read.
+- The org cache's startup and scheduled-cleanup warnings, and its debug dumps, have token shapes (`b6pt_…`)
+  replaced.
+
 ## [1.8.0] - 2026-12-05
 
 ### Changed

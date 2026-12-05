@@ -87,8 +87,11 @@ are load-bearing rather than stylistic — each records something this repo undi
   Every request is classified by status before its body, and the redirect is pinned to the first request's
   origin (never a re-read config). Request paths, folders and `cwd` reach messages and logs only through
   `redactTokenShapes`. `mcpCheck` must never call a `/mcp` 2xx acceptance on its own: `/mcp`'s scope filter passes
-  non-live tokens through, so liveness comes from `GET /api/v1/tokens` first, both on one token read in one
-  `sequence`. A clone read calls `GatewayGit.requireOwnGitDir` (no links under `.git` that a read uses, no
+  non-live tokens through, so liveness comes from `GET /api/v1/tokens` first, and its `scopes` (`kb:read` from the
+  row or a listing) are established in the same `sequence` on the same token read: a consumer never composes a
+  second read of the store into the verdict. `B6PProviders.silent` swaps in output-free logger and progress
+  providers for the whole session; a background load started in a constructor (`PublicPersistanceMap`'s `ready`,
+  `OrgCache`'s) must never reject, and a warning quoting an error goes through `redactTokenShapes`. A clone read calls `GatewayGit.requireOwnGitDir` (no links under `.git` that a read uses, no
   alternates) before touching config or objects.
   `core.gateway.mcpHeaders` is the MCP header helper's core: offline, uncached (the store read on every call),
   gateway origin only; the consumer prints its result and nothing else. `core.gateway.kb.readPage` never falls back

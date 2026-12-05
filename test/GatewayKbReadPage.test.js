@@ -571,6 +571,7 @@ test("mcpCheck: accepted, with the token's own row, after the token list showed 
       expiresAt: "2027-01-01T00:00:00Z",
       refreshable: true,
     },
+    scopes: { mcp: true, "kb:read": true },
   });
   assert.deepStrictEqual(
     gw.requests.map((r) => [r.method, r.path]),
@@ -660,6 +661,87 @@ test("mcpCheck: one token read serves both requests, even when the store changes
     [`Bearer ${TOKEN}`, `Bearer ${TOKEN}`]
   );
   assert.strictEqual(check.token.alias, "laptop", "the row is the probed token's");
+});
+
+test("mcpCheck scopes: kb:read from the row; without one from a listing under the same token; null when not live", async () => {
+  const ok = () => json({ jsonrpc: "2.0", id: 1, result: {} });
+  const noSelf = () => json({ error: "scope-missing", scope: "tokens:self" }, 403);
+
+  // No row: the listing answers, asked with the one token read even though the store changes after it.
+  const swap = stub(
+    { "POST /mcp": ok, "GET /api/v1/tokens": noSelf },
+    { afterTokenRead: (set) => set(`${TOKEN}replacement`) }
+  );
+  const listed = await swap.service.mcpCheck();
+  assert.deepStrictEqual(listed.scopes, { mcp: true, "kb:read": true });
+  assert.deepStrictEqual(
+    swap.requests.map((r) => [r.method, r.path, r.headers.Authorization]),
+    [
+      ["GET", "/api/v1/tokens", `Bearer ${TOKEN}`],
+      ["GET", "/api/v1/knowledge-bases", `Bearer ${TOKEN}`],
+      ["POST", "/mcp", `Bearer ${TOKEN}`],
+    ]
+  );
+  assert.strictEqual(swap.tokenReads(), 1);
+
+  // No row and the listing refused for its scope: kb:read false, still accepted by /mcp.
+  const noKb = await stub({
+    "POST /mcp": ok,
+    "GET /api/v1/tokens": noSelf,
+    "GET /api/v1/knowledge-bases": () => json({ error: "scope-missing", scope: "kb:read" }, 403),
+  }).service.mcpCheck();
+  assert.deepStrictEqual([noKb.accepted, noKb.scopes], [true, { mcp: true, "kb:read": false }]);
+
+  // The row without kb:read: no listing asked.
+  const rowOnly = stub({
+    "POST /mcp": ok,
+    "GET /api/v1/tokens": () =>
+      json({
+        tokens: [
+          {
+            id: "t1",
+            alias: "mcp-only",
+            owner: "me",
+            scopes: ["mcp", "tokens:self"],
+            createdAt: null,
+            expiresAt: null,
+            lastUsedAt: null,
+            current: true,
+            refreshable: false,
+          },
+        ],
+      }),
+  });
+  const fromRow = await rowOnly.service.mcpCheck();
+  assert.deepStrictEqual(fromRow.scopes, { mcp: true, "kb:read": false });
+  assert.ok(!rowOnly.requests.some((r) => r.path === "/api/v1/knowledge-bases"));
+
+  // /mcp refuses for its scope: mcp false, kb:read still told.
+  const noMcp = await stub({
+    "POST /mcp": () => json({ error: "scope-missing", scope: "mcp" }, 403),
+  }).service.mcpCheck();
+  assert.deepStrictEqual(noMcp.scopes, { mcp: false, "kb:read": true });
+
+  // Not live, or nothing sent: both unknown.
+  const dead = await stub({
+    "POST /mcp": ok,
+    "GET /api/v1/tokens": () => json({ error: "token-invalid" }, 401),
+  }).service.mcpCheck();
+  assert.deepStrictEqual(dead.scopes, { mcp: null, "kb:read": null });
+  assert.deepStrictEqual((await stub({}, { token: undefined }).service.mcpCheck()).scopes, {
+    mcp: null,
+    "kb:read": null,
+  });
+
+  // A listing that is not a verdict (5xx) leaves the check not established.
+  await rejectsWith(
+    stub({
+      "POST /mcp": ok,
+      "GET /api/v1/tokens": noSelf,
+      "GET /api/v1/knowledge-bases": () => status(503),
+    }).service.mcpCheck(),
+    Err.GatewayUnavailableError
+  );
 });
 
 // ── Review round 1 ──────────────────────────────────────────────────────
