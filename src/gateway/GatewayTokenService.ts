@@ -17,6 +17,7 @@ import type {
 import type { GatewayClient, GatewayRequestOptions, GatewaySequence } from "./GatewayClient";
 import type { GatewayContext } from "./GatewayContext";
 import { containsTokenShape, gatewayTokenProblem, redactToken } from "./GatewayToken";
+import { deferSignals, keepUnstored } from "./GatewaySecretRecovery";
 
 /**
  * Whitespace or control characters; refused in an alias or a scope.
@@ -148,11 +149,14 @@ export class GatewayTokenService {
       }
       return { ...parsed.minted, expiryCapped };
     }
-    throw new Err.GatewayOffContractTokenError(
-      `${what}: a token was minted, but the gateway's answer describing it was malformed.`,
-      "create",
-      parsed.secret,
-      false
+    throw keepUnstored(
+      this.ctx,
+      new Err.GatewayOffContractTokenError(
+        `${what}: a token was minted, but the gateway's answer describing it was malformed.`,
+        "create",
+        parsed.secret,
+        false
+      )
     );
   }
 
@@ -274,77 +278,90 @@ export class GatewayTokenService {
       const idempotencyKey = randomUUID();
       // Computed once, so the retry asks for the same instant as the first attempt.
       const expiresAt = days === undefined ? undefined : new Date(Date.now() + days * DAY_MS).toISOString();
-      const answer = await sendRotate(
-        () =>
-          seq
-            .request(Http.Methods.POST, path, {
-              headers: { [Gateway.Headers.IDEMPOTENCY_KEY]: idempotencyKey },
-              ...(expiresAt === undefined ? {} : { body: { expiresAt } }),
-            })
-            .catch(explainMintRefusal(expiresAt))
-            .catch((error: unknown) => {
-              // On a rotation, scope-escalation is about the token being rotated, not a new token's scopes.
-              if (error instanceof Err.GatewayScopeEscalationError) {
-                throw scopeNotCovered(what, target.alias, error.scope, "rotate it");
-              }
-              throw error;
-            }),
-        what,
-        target,
-        this.ctx.logger
-      );
-      const parsed = parseMinted(answer, what, "the token may have been rotated");
-      const secret = parsed.minted ? parsed.minted.token : parsed.secret;
-      const replaced = { id: target.id, alias: target.alias };
+      // From the request on, the gateway may revoke the old secret at any moment: a signal waits until the
+      // replacement is stored (or kept in a recovery file), so Ctrl-C never strands b6p with neither.
+      return deferSignals(async () => {
+        const answer = await sendRotate(
+          () =>
+            seq
+              .request(Http.Methods.POST, path, {
+                headers: { [Gateway.Headers.IDEMPOTENCY_KEY]: idempotencyKey },
+                ...(expiresAt === undefined ? {} : { body: { expiresAt } }),
+              })
+              .catch(explainMintRefusal(expiresAt))
+              .catch((error: unknown) => {
+                // On a rotation, scope-escalation is about the token being rotated, not a new token's scopes.
+                if (error instanceof Err.GatewayScopeEscalationError) {
+                  throw scopeNotCovered(what, target.alias, error.scope, "rotate it");
+                }
+                throw error;
+              }),
+          what,
+          target,
+          this.ctx.logger
+        );
+        const parsed = parseMinted(answer, what, "the token may have been rotated");
+        const secret = parsed.minted ? parsed.minted.token : parsed.secret;
+        const replaced = { id: target.id, alias: target.alias };
 
-      if (!target.current) {
-        if (!parsed.minted) {
-          throw new Err.GatewayOffContractTokenError(
-            `${what}: the token "${target.alias}" was rotated and the old one is revoked, but the gateway's answer describing the replacement was malformed. It is not the stored token, so nothing was stored.`,
-            "rotate",
-            secret,
-            false
+        if (!target.current) {
+          if (!parsed.minted) {
+            throw keepUnstored(
+              this.ctx,
+              new Err.GatewayOffContractTokenError(
+                `${what}: the token "${target.alias}" was rotated and the old one is revoked, but the gateway's answer describing the replacement was malformed. It is not the stored token, so nothing was stored.`,
+                "rotate",
+                secret,
+                false
+              )
+            );
+          }
+          return { replaced, token: parsed.minted, rotatedCurrent: false };
+        }
+
+        // The stored token is already revoked at the gateway: offer the secret to the store even
+        // when the rest of the answer is off-contract, and never drop it.
+        let storeFailure: string | undefined;
+        try {
+          const problem = gatewayTokenProblem(secret);
+          if (problem) {
+            throw new Error(`the replacement is not usable as a gateway token: ${problem}`);
+          }
+          await this.ctx.gatewayTokenStore.replace(await seq.token(), secret, parsed.minted);
+        } catch (error) {
+          storeFailure = redactToken(
+            redactToken(error instanceof Error ? error.message : String(error), secret),
+            await seq.token()
           );
         }
-        return { replaced, token: parsed.minted, rotatedCurrent: false };
-      }
 
-      // The stored token is already revoked at the gateway: offer the secret to the store even
-      // when the rest of the answer is off-contract, and never drop it.
-      let storeFailure: string | undefined;
-      try {
-        const problem = gatewayTokenProblem(secret);
-        if (problem) {
-          throw new Error(`the replacement is not usable as a gateway token: ${problem}`);
+        if (!parsed.minted) {
+          const outcome =
+            storeFailure === undefined
+              ? "The replacement was stored in its place."
+              : `The replacement could not be stored: ${storeFailure}`;
+          throw keepUnstored(
+            this.ctx,
+            new Err.GatewayOffContractTokenError(
+              `${what}: the stored token "${target.alias}" was rotated and the old one is revoked, but the gateway's answer describing the replacement was malformed. ${outcome}`,
+              "rotate",
+              secret,
+              storeFailure === undefined
+            )
+          );
         }
-        await this.ctx.gatewayTokenStore.replace(await seq.token(), secret, parsed.minted);
-      } catch (error) {
-        storeFailure = redactToken(
-          redactToken(error instanceof Error ? error.message : String(error), secret),
-          await seq.token()
-        );
-      }
-
-      if (!parsed.minted) {
-        const outcome =
-          storeFailure === undefined
-            ? "The replacement was stored in its place."
-            : `The replacement could not be stored: ${storeFailure}`;
-        throw new Err.GatewayOffContractTokenError(
-          `${what}: the stored token "${target.alias}" was rotated and the old one is revoked, but the gateway's answer describing the replacement was malformed. ${outcome}`,
-          "rotate",
-          secret,
-          storeFailure === undefined
-        );
-      }
-      if (storeFailure !== undefined) {
-        throw new Err.GatewayTokenStoreError(
-          `The stored token "${target.alias}" was rotated and the old one is revoked, but the replacement could not be stored: ${storeFailure}`,
-          parsed.minted
-        );
-      }
-      this.ctx.logger.info(`Rotated the stored gateway token "${target.alias}" and stored its replacement.`);
-      return { replaced, token: parsed.minted, rotatedCurrent: true };
+        if (storeFailure !== undefined) {
+          throw keepUnstored(
+            this.ctx,
+            new Err.GatewayTokenStoreError(
+              `The stored token "${target.alias}" was rotated and the old one is revoked, but the replacement could not be stored: ${storeFailure}`,
+              parsed.minted
+            )
+          );
+        }
+        this.ctx.logger.info(`Rotated the stored gateway token "${target.alias}" and stored its replacement.`);
+        return { replaced, token: parsed.minted, rotatedCurrent: true };
+      });
     });
   }
 

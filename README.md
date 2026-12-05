@@ -258,7 +258,8 @@ const result = await core.gateway.signIn.login({
   onCode: ({ userCode, verificationUri, expiresAt }) => print(userCode, verificationUri), // then maybe open the page
   clientVersion: "1.8.0", // the consumer's version, shown on the confirm page
   signal, // Ctrl-C → GatewayDeviceLoginError "aborted"
-}); // → { gateway, account, alias, tokenId, scopes, expiresAt, refreshable, replaced }
+  gateway: "https://gateway.myassn.com", // optional: sign in to another gateway (b6p auth login --hostname)
+}); // → { gateway, account, alias, tokenId, scopes, expiresAt, refreshable, replaced, gatewayChanged }
 await core.gateway.signIn.logout({ revokePasted: false }); // → { wasSignedIn, method, alias, account, revoked, problem, forgotten }
 await core.gateway.signIn.renewIfDue(); // ordinary commands only: → { renewed, reason, expiresAt, error }
 await core.gateway.signIn.renewIfDue({ force: true }); // b6p auth refresh
@@ -294,6 +295,25 @@ await core.gateway.signIn.available(); // GET /api/v1/auth/options → deviceLog
   gateway: a failure is `reason: "failed"` with `error` (a `GatewayTokenStoreError` there carries a rotated
   replacement that must be shown). Call it before an ordinary command's gateway work; **never** from the MCP
   header helper, which never renews (a rotation revokes the secret the helper is handing out).
+- **Another gateway** (`gateway`, 1.9.1): the sign-in is pinned to that origin as a target (anonymous requests
+  only; nothing carrying a token goes there). The configuration is not touched while it waits. Once the token is
+  stored, under the lifecycle lock and with signals held, that gateway becomes the configured `gatewayUrl`
+  (`GatewaySignInStore.setGatewayUrl`), token first; `gatewayChanged` says so. A failed or stopped sign-in leaves
+  both as they were.
+- **A sign-in's token goes only to its own gateway** (1.9.1): every request, header and MCP header presenting the
+  stored token is refused unsent (`GatewayConfigError`) when its record names another gateway, so neither a
+  manual `gatewayUrl` change nor the moment between a sign-in's store and its switch sends a token anywhere else.
+  git's credential helper applies the same rule to the configured gateway's host (tenant hosts as before).
+- **The verification page** must be exactly `<the pinned gateway>/device` (no query, fragment or credentials);
+  anything else is an off-contract start, never shown. An approval's token id, scopes (known scope names only),
+  alias and account are checked: none may carry a token shape. The secret of a refused approval is still kept.
+- **Recovery files** (1.9.1): a secret b6p received but could not store (`GatewayTokenStoreError`, or
+  `GatewayOffContractTokenError` with `stored: false`, from a login, a rotation, a renewal or a create) is written
+  to a new `0600` file `~/.b6p/recovered-token-<timestamp>` (`O_EXCL`; only when the store is b6p's own files) and
+  the error's `recoveryFile` names it. Show the path; `b6p auth set < <path>` stores it.
+- **Signals** (1.9.1): from a rotation's request until its replacement is stored (renewal and `tokens.rotate`), and
+  while a sign-in stores its token and switches the gateway, SIGINT, SIGTERM and SIGHUP are held and raised again
+  once the store has committed.
 - **One gateway, one lock.** Login and logout pin the configured origin for the whole operation (a `gatewayUrl`
   changed meanwhile is refused, nothing sent); login's store, renewal and logout share one lifecycle lock, and
   renewal rotates only the token it read (`tokens.rotate(id, { expectedToken, origin })`).

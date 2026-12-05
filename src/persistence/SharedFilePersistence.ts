@@ -53,6 +53,14 @@ export class SharedFilePersistence implements Persistence {
   private pendingBootstrap: Promise<void> | null = null;
   private readonly lockDiagnoser?: LockDiagnoser;
 
+  /**
+   * The folder this store keeps its files in (`~/.b6p` by default).
+   * @lastreviewed null
+   */
+  get directory(): string {
+    return this.configDir;
+  }
+
   constructor(configDirOverride?: string, lockDiagnoser?: LockDiagnoser) {
     this.configDir = configDirOverride ?? path.join(os.homedir(), ".b6p");
     this.statePath = path.join(this.configDir, "state.json");

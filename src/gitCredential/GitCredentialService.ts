@@ -784,7 +784,38 @@ export class GitCredentialService {
     if (token === undefined || gatewayTokenProblem(token) !== null) {
       return "";
     }
+    if (!(await this.ownGatewayOrNotGateway(token, requested))) {
+      return "";
+    }
     return `username=${GitCredential.USERNAME}\npassword=${token}\n`;
+  }
+
+  /**
+   * As the gateway client: a device sign-in's token is answered for the configured gateway's host only when its
+   * record names that gateway, so the moment between a sign-in to another gateway storing its token and switching
+   * `gatewayUrl`, or a manual `gatewayUrl` change, hands git no token for the wrong gateway. Tenant hosts and pasted
+   * tokens (no record) are as before.
+   * @lastreviewed null
+   */
+  private async ownGatewayOrNotGateway(token: string, requested: string): Promise<boolean> {
+    if (requested !== (await this.gatewayHost())) {
+      return true;
+    }
+    const stored = this.ctx.signIns === undefined ? undefined : await this.ctx.signIns.read();
+    if (stored === undefined || stored.signIn === null) {
+      // Pasted, or nothing readable: a token that is not the one read here is refused rather than guessed about.
+      return stored === undefined || stored.token === token;
+    }
+    if (stored.token !== token) {
+      return false;
+    }
+    let own: string | null;
+    try {
+      own = credentialHostOf(new URL(stored.signIn.gateway));
+    } catch {
+      own = null;
+    }
+    return own === requested;
   }
 
   private async gatewayHost(): Promise<string | null> {

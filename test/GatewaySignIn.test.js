@@ -1113,6 +1113,261 @@ test("review 9: a token in any poll answer is stored or handed back, never dropp
 
 // ── Run ─────────────────────────────────────────────────────────────────
 
+// ── 1.9.1: sign-in to another gateway, the verification page, metadata, recovery files, signals ──────────
+
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { SharedFilePersistence } = require("../dist/index.js");
+const { writeRecoveryFile, deferSignals } = require("../dist/gateway/GatewaySecretRecovery.js");
+
+test("1.9.1 target: login({ gateway }) signs in there; config and token change only together, after the store", async () => {
+  const other = await FakeGateway.start();
+  try {
+    await withCore(
+      async (fake, core, env) => {
+        fake.grantToken(PASTED, ["kb:read"], { alias: "ci", expiresAt: null });
+        const seen = [];
+        const { options } = loginOptions(async (n) => {
+          // While the sign-in waits: the configured gateway and the stored token are as they were.
+          seen.push([await core.getConfig("gatewayUrl"), env.stored().token]);
+          if (n === 2) {
+            other.approveDeviceLogin();
+          }
+        });
+        const result = await core.gateway.signIn.login({ ...options, gateway: other.url });
+        assert.deepStrictEqual(seen[0], [fake.url, PASTED]);
+        assert.deepStrictEqual(result.gatewayChanged, { from: fake.url, to: other.url });
+        assert.strictEqual(result.gateway, other.url);
+        assert.strictEqual(await core.getConfig("gatewayUrl"), other.url, "committed after the store");
+        assert.strictEqual(env.stored().signIn.gateway, other.url);
+        assert.strictEqual(deviceRequests(fake).length, 0, "nothing went to the configured gateway");
+        assert.ok(
+          other.requests.every((r) => r.authorization === undefined),
+          "the target got no token while it was not the configured gateway"
+        );
+        assert.strictEqual(result.replaced.method, "pasted");
+      },
+      { scheme: "bearer", token: PASTED }
+    );
+  } finally {
+    for (const secret of other.issuedSecrets) secrets.add(secret);
+    for (const login of other.deviceLogins) {
+      secrets.add(login.deviceCode);
+      secrets.add(login.userCode);
+    }
+    await other.stop();
+  }
+});
+
+test("1.9.1 target: a denied sign-in to another gateway leaves the configuration and the token untouched", async () => {
+  const other = await FakeGateway.start();
+  try {
+    await withCore(
+      async (fake, core, env) => {
+        const { options } = loginOptions(() => other.denyDeviceLogin());
+        await rejectsWith(core.gateway.signIn.login({ ...options, gateway: other.url }), Err.GatewayDeviceLoginError);
+        assert.strictEqual(await core.getConfig("gatewayUrl"), fake.url);
+        assert.strictEqual(env.stored().token, PASTED);
+      },
+      { scheme: "bearer", token: PASTED }
+    );
+  } finally {
+    for (const login of other.deviceLogins) {
+      secrets.add(login.deviceCode);
+      secrets.add(login.userCode);
+    }
+    await other.stop();
+  }
+});
+
+test("1.9.1 guard: a sign-in's token is never sent to a gateway other than the one that made it", async () => {
+  await withCore(
+    async (fake, core) => {
+      fake.grantToken(GLOBAL, ALL_SCOPES, { alias: "b6p on old-box 2026-09-01 10:00" });
+      const error = await rejectsWith(core.gateway.kb.list(), Err.GatewayConfigError);
+      assert.match(error.message, /made by a sign-in on another gateway/);
+      await rejectsWith(core.gateway.mcpHeaders(), Err.GatewayConfigError);
+      await rejectsWith(core.gateway.client.authHeadersFor(`${fake.url}/x`), Err.GatewayConfigError);
+      assert.strictEqual(fake.requests.length, 0, "nothing was sent");
+    },
+    { scheme: "bearer", token: GLOBAL, signIn: loginRecord("https://gateway.other.test", "tok_1", 60) }
+  );
+});
+
+test("1.9.1 page: verificationUri must be exactly <gateway>/device; anything else is refused and never shown", async () => {
+  await withCore(async (fake, core) => {
+    const bad = [
+      "https://unrelated.example.test/device",
+      `${fake.url}/device?code=ABCD-EFGH`,
+      `${fake.url}/device#ABCD-EFGH`,
+      `${fake.url}/device/ABCD-EFGH`,
+      `${fake.url}/`,
+      `${fake.url.replace("127.0.0.1", "localhost")}/device`,
+      fake.url.replace("http://", "http://user:pw@") + "/device",
+    ];
+    for (const verificationUri of bad) {
+      fake.failNext({
+        status: 201,
+        body: { deviceCode: "d".repeat(43), userCode: "WDJB-MJHT", verificationUri, expiresIn: 600, interval: 5 },
+      });
+      const { options, codes } = loginOptions();
+      const error = await rejectsWith(core.gateway.signIn.login(options), Err.GatewayUnexpectedResponseError);
+      assert.strictEqual(codes.length, 0, `not shown: ${verificationUri}`);
+      assert.ok(!error.message.includes("unrelated") && !error.message.includes("ABCD"), error.message);
+    }
+    // The contract's own page is taken.
+    const { options, codes } = loginOptions(() => fake.approveDeviceLogin());
+    await core.gateway.signIn.login(options);
+    assert.strictEqual(codes[0].verificationUri, `${fake.url}/device`);
+  });
+});
+
+test("1.9.1 metadata: a token-shaped or unknown tokenId, scope, alias or account is off-contract; the secret is kept", async () => {
+  const edits = [
+    (a) => {
+      a.tokenId = a.token;
+    },
+    (a) => {
+      a.tokenId = `id-${a.token}`;
+    },
+    (a) => {
+      a.tokenId = `b6p_t_${"a".repeat(48)}`;
+    },
+    (a) => {
+      a.scopes = [a.token];
+    },
+    (a) => {
+      a.scopes = ["mcp", "kb:everything"];
+    },
+    (a) => {
+      a.alias = `b6p on ${a.token} 2026-12-05 14:03`;
+    },
+    (a) => {
+      a.account = { name: "Ada", login: a.token };
+    },
+  ];
+  for (const edit of edits) {
+    await withCore(async (fake, core, env) => {
+      let minted;
+      const { options } = loginOptions(() => {
+        minted = fake.approveDeviceLogin({ edit });
+      });
+      const error = await rejectsWith(core.gateway.signIn.login(options), Err.GatewayOffContractTokenError);
+      assert.strictEqual(error.secret, minted.secret, "the minted secret is never dropped");
+      assert.strictEqual(error.stored, false);
+      assert.strictEqual(env.stored(), undefined, "nothing was stored");
+    });
+  }
+});
+
+/** A B6PCore over b6p's own file store in a throwaway folder (so recovery files are written there). */
+async function withFileCore(fn) {
+  const fake = await FakeGateway.start();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "b6p-core-recovery-"));
+  const persistence = new SharedFilePersistence(dir);
+  const env = makeProviders();
+  const core = new B6PCore({ ...env.providers, persistence });
+  try {
+    await core.setConfig("gatewayUrl", fake.url);
+    await fn(fake, core, dir, persistence);
+  } finally {
+    for (const secret of fake.issuedSecrets) secrets.add(secret);
+    for (const login of fake.deviceLogins) {
+      secrets.add(login.deviceCode);
+      secrets.add(login.userCode);
+    }
+    core.dispose();
+    await fake.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function assertRecoveryFile(file, dir, secret) {
+  assert.ok(typeof file === "string" && path.dirname(file) === dir, `in b6p's folder: ${file}`);
+  assert.match(path.basename(file), /^recovered-token-\d{4}-\d{2}-\d{2}T[\d-]+Z(-\d+)?$/);
+  assert.strictEqual(fs.readFileSync(file, "utf8"), `${secret}\n`);
+  if (process.platform !== "win32") {
+    assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+  }
+}
+
+test("1.9.1 recovery: an off-contract approval's secret is kept in a 0600 file; the error names the file, not the secret", async () => {
+  await withFileCore(async (fake, core, dir) => {
+    let minted;
+    const { options } = loginOptions(() => {
+      minted = fake.approveDeviceLogin({ edit: (a) => (a.scopes = ["nope"]) });
+    });
+    const error = await rejectsWith(core.gateway.signIn.login(options), Err.GatewayOffContractTokenError);
+    assertRecoveryFile(error.recoveryFile, dir, minted.secret);
+    assert.ok(!error.message.includes(minted.secret));
+  });
+});
+
+test("1.9.1 recovery: a renewal whose replacement cannot be stored keeps it in a file", async () => {
+  await withFileCore(async (fake, core, dir, persistence) => {
+    fake.grantToken(GLOBAL, ALL_SCOPES, { id: "tok_login", alias: "b6p on old-box 2026-09-01 10:00", refreshable: true });
+    await persistence.setSecret(
+      "bearerAuth",
+      JSON.stringify({ scheme: "bearer", token: GLOBAL, signIn: loginRecord(fake.url, "tok_login", 10) })
+    );
+    const setSecret = persistence.setSecret.bind(persistence);
+    persistence.setSecret = async () => {
+      throw new Error("secret storage is unavailable");
+    };
+    try {
+      const result = await core.gateway.signIn.renewIfDue();
+      assert.strictEqual(result.reason, "failed");
+      assert.ok(result.error instanceof Err.GatewayTokenStoreError);
+      record(result.error);
+      assertRecoveryFile(result.error.recoveryFile, dir, result.error.replacement.token);
+    } finally {
+      persistence.setSecret = setSecret;
+    }
+  });
+});
+
+test("1.9.1 recovery: files are created exclusively, never over another", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "b6p-core-recovery-"));
+  try {
+    const at = new Date("2026-12-05T14:03:00.000Z");
+    const first = writeRecoveryFile(dir, GLOBAL, at);
+    const second = writeRecoveryFile(dir, TENANT, at);
+    assert.notStrictEqual(first, second);
+    assert.strictEqual(fs.readFileSync(first, "utf8"), `${GLOBAL}\n`);
+    assert.strictEqual(fs.readFileSync(second, "utf8"), `${TENANT}\n`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("1.9.1 signals: a SIGINT during a rotation's store is held until the store commits, then acted on", async () => {
+  if (process.platform === "win32") {
+    return; // Signals are not delivered to a process this way on Windows.
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "b6p-core-signal-"));
+  try {
+    const marker = path.join(dir, "committed");
+    const script = `
+      const fs = require("node:fs");
+      const { deferSignals } = require(${JSON.stringify(path.resolve(__dirname, "../dist/gateway/GatewaySecretRecovery.js"))});
+      deferSignals(async () => {
+        process.kill(process.pid, "SIGINT");
+        await new Promise((r) => setTimeout(r, 300));
+        fs.writeFileSync(${JSON.stringify(marker)}, "yes");
+      }).then(() => setTimeout(() => fs.writeFileSync(${JSON.stringify(marker)} + ".after", "no"), 2000));
+    `;
+    const child = spawnSync(process.execPath, ["-e", script], { encoding: "utf8", timeout: 10_000 });
+    assert.ok(fs.existsSync(marker), "the critical section finished");
+    assert.strictEqual(child.signal, "SIGINT", "then the signal ended the process as it would have");
+    assert.ok(!fs.existsSync(`${marker}.after`), "and nothing ran on after it");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  assert.strictEqual(typeof deferSignals, "function");
+});
+
 (async () => {
   for (const [name, fn] of pending) {
     try {

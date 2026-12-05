@@ -45,6 +45,12 @@ export interface GatewayContext extends PlatformContext {
    */
   gatewayUrl(): Promise<string>;
   /**
+   * Keep a secret b6p received but could not store in a new `0600` recovery file, returning its path (`null` when
+   * none could be written). Optional: without it, no file is written and the error carries the secret alone.
+   * @lastreviewed null
+   */
+  recoverSecret?(secret: string): string | null;
+  /**
    * The fetch the client sends requests through.
    * @lastreviewed null
    */
