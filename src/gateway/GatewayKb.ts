@@ -17,7 +17,7 @@ import type {
 } from "../types";
 import type { GatewayClient, GatewayResponse } from "./GatewayClient";
 import type { GatewayGit } from "./GatewayGit";
-import { redactTokenShapes } from "./GatewayToken";
+import { containsTokenShape, redactTokenShapes } from "./GatewayToken";
 
 /**
  * Filters for {@link GatewayKb.list}.
@@ -229,7 +229,7 @@ function pageTarget(raw: unknown): PageTarget {
   if (typeof raw !== "string") {
     throw bad("is not text");
   }
-  if (raw.includes(Gateway.TOKEN_PREFIX)) {
+  if (containsTokenShape(raw)) {
     throw bad("contains an access token");
   }
   if (raw === "") {
@@ -781,7 +781,7 @@ export class GatewayKb {
    * @lastreviewed null
    */
   async readPage(ref: string, page: string = "", options: GatewayKbReadPageOptions = {}): Promise<GatewayKbPage> {
-    if (typeof ref !== "string" || ref.includes(Gateway.TOKEN_PREFIX)) {
+    if (typeof ref !== "string" || containsTokenShape(ref)) {
       // Never quoted: it may be a pasted secret.
       throw new Err.GatewayInvalidArgumentError("A knowledge base address must be text without an access token.");
     }
@@ -955,7 +955,7 @@ export class GatewayKb {
    * One global knowledge base by id (`GET /api/v1/knowledge-bases/{id}`, scope `kb:read`) with the `ETag`
    * a change to it must name.
    *
-   * @throws {Err.GatewayInvalidArgumentError} `id` is empty or contains `b6pt_`; nothing sent
+   * @throws {Err.GatewayInvalidArgumentError} `id` is empty or contains a token prefix (`b6p_g_`, `b6p_t_`, `b6pt_`, `b6p_o_`); nothing sent
    * @throws {Err.GatewayNotFoundError} no such knowledge base, or not visible to this user
    * @throws {Err.GatewayUnexpectedResponseError} the answer is not a knowledge base, or carries no `ETag`
    * @throws {Err.GatewayError} a subclass for any other gateway failure
@@ -987,14 +987,14 @@ export class GatewayKb {
    * Find a global knowledge base by its name (`<name>` or `global/<name>`, case-insensitive like
    * {@link resolve}) and read it with its `ETag`: what an update needs, and the name and current access a
    * consumer words its confirmation from. Resolving uses the listing and the detail read, so the token needs `kb:read`
-   * only (the change itself needs `kb:manage`). A ref containing `b6pt_` is refused before anything is built.
+   * only (the change itself needs `kb:manage`). A ref containing a token prefix is refused before anything is built.
    *
    * @throws {Err.GatewayKnowledgeBaseError} `bad-ref`, `not-found` or `ambiguous`; a global name only
    * @throws {Err.GatewayError} a subclass for any gateway failure
    * @lastreviewed null
    */
   async read(ref: string): Promise<GatewayKnowledgeBaseVersion> {
-    if (typeof ref === "string" && ref.includes(Gateway.TOKEN_PREFIX)) {
+    if (typeof ref === "string" && containsTokenShape(ref)) {
       // Never quoted: it may be a pasted secret.
       throw new Err.GatewayInvalidArgumentError("A knowledge base address must not contain an access token.");
     }
@@ -1054,7 +1054,7 @@ export class GatewayKb {
     if (typeof id !== "string" || id.length === 0 || HIDDEN_CHARACTERS.test(id)) {
       throw new Err.GatewayInvalidArgumentError("A knowledge base id must be non-empty text.");
     }
-    if (id.includes(Gateway.TOKEN_PREFIX)) {
+    if (containsTokenShape(id)) {
       // Never quoted, put in a path or logged: it may be a pasted secret.
       throw new Err.GatewayInvalidArgumentError("A knowledge base id must not contain an access token.");
     }

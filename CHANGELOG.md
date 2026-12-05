@@ -7,6 +7,85 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-05
+
+### Added
+
+- **Device sign-in, `b6p auth login`'s core** (ClickUp CU-1k5g91btxw2): `core.gateway.signIn`
+  (`GatewaySignInService`), modelled on `gh auth login`, over the gateway's device sign-in routes.
+  - `login({ onCode, clientVersion?, host?, platform?, signal?, sleep? })` starts a sign-in
+    (`POST /api/v1/device-logins`, no token), hands the code and the `/device` page to `onCode`, polls at the
+    gateway's interval (longer after `slow-down` or a `429`; an unanswered poll is retried until the code expires),
+    stores the approved token with its record, and revokes the token it replaced when a sign-in on the same gateway
+    made it, presenting that token's own `tokens:self`. A pasted token is never revoked, and a token is never sent
+    to a gateway other than the one that made it. The gateway fixes the scopes (`mcp, kb:read, kb:push,
+    registry:read, tokens:self`), the 90-day refreshable lifetime and the name (`b6p on <host> <yyyy-MM-dd HH:mm>`).
+  - `logout({ revokePasted? })` revokes a sign-in's token (a pasted one only when asked) and forgets it; offline it
+    forgets it and says the token stays live.
+  - `renewIfDue({ force?, now? })` rotates a sign-in's refreshable token to 90 days from now once 30 days or fewer
+    are left: at most one attempt a day per computer, one at a time under a lock, never throwing for the gateway.
+    For ordinary commands; the MCP header helper never renews.
+  - `status()` describes the stored token offline (`login` or `pasted`, prefix, alias, account, scopes, expiry,
+    days left, renewal due); `available()` reads the gateway's sign-in options (`deviceLogin`).
+  - New `Err.GatewayDeviceLoginError` (`unavailable` for a 404 start: the gateway's switch is off or it predates
+    the routes; `denied`, `expired`, `rate-limited` with `retryAfterSeconds`, `aborted`).
+    `GatewayOffContractTokenError.operation` gains `login`.
+  - Stored with the token: `BearerAuthParams.signIn` (`GatewaySignInRecord`: gateway, token id, alias, account,
+    scopes, expiry, refreshable). A token without one reads as pasted, as everything stored before 1.9.0 does.
+    A rotation of the stored token carries the record forward (new id and expiry). `auth update` keeping the
+    current token keeps its record.
+  - New provider interface `GatewaySignInStore` on `GatewayContext.gatewaySignIn`, backed by
+    `BearerAuthProvider.storedSignIn`, `storeSignIn` and `forget`; `GatewayTokenStore.replace` takes the minted
+    answer as an optional third argument.
+  - `GatewayClient.anonymous` (a queued JSON request with no token, for anonymous routes) and
+    `GatewayClient.sequenceAs` (a sequence presenting a given token).
+  - `FakeGateway` serves device sign-in and `GET /api/v1/auth/options`: `approveDeviceLogin`, `denyDeviceLogin`,
+    `expireDeviceLogin`, `slowDownPolls`, `deviceLoginEnabled`, `deviceLogins`; a canned failure can carry
+    `headers` (a `Retry-After`).
+- **New token prefixes** (web-shared `TokenPrefix`): `Gateway.TOKEN_PREFIXES` is `b6p_g_` (global), `b6p_t_`
+  (tenant user) and the legacy `b6pt_`, all accepted, stored and sent. `b6p_o_` (OAuth) is reserved
+  (`Gateway.RESERVED_TOKEN_PREFIXES`): never accepted as a platform token (`token-malformed`), but redacted.
+  `Gateway.SECRET_PREFIXES` is all four. `gatewayTokenPrefixOf`, `containsTokenShape`; `redactTokenShapes` is now
+  exported.
+
+- **Review round 1 (Codex, nine findings)**:
+  - Login and logout pin one gateway origin for the whole operation (`GatewayPin`); a `gatewayUrl` changed
+    mid-operation is refused (`GatewayConfigError`), nothing sent to the new origin, and the record names the pinned
+    one.
+  - One sign-in lifecycle lock (`GatewaySignInStore.exclusive`, `b6p:gateway_sign_in`) is shared by login's store,
+    renewal and logout. Renewal rotates with `tokens.rotate(id, { days, expectedToken, origin })`: it presents exactly
+    the token it read, refuses unsent when the store holds another (`GatewayConflictError` `stored-token-changed`) or
+    when the id names another token. A replacement that is received but not stored comes back in
+    `GatewayTokenStoreError`.
+  - The approved answer's alias must be the contract's `b6p on <host> <yyyy-MM-dd HH:mm>` (64 code points, printable,
+    no token prefix), the token id, scopes and account are shape-checked, and every log line and message with
+    server-sent text goes through `redactTokenShapes`.
+  - Only the device sign-in contract's error codes reach a message or an error's `code`; `GatewayClient.anonymous`
+    drops an `error` member that is not code-shaped.
+  - `BearerAuthProvider.createNew` and `update` refuse anything that is not a platform token (the reserved `b6p_o_`
+    included), unstored and unquoted; `authHeaderValue` never renders one.
+  - The abort signal reaches queued and in-flight requests (`Err.GatewayAbortedError` in the client). An approval
+    that arrives after the stop is stored, the token it replaced is not revoked, and `GatewayDeviceLoginError`
+    `aborted` with `signedIn: true` says both plainly.
+  - `Retry-After` and `slow-down` are honoured in full (no 60-second cap); a wait that would outlast the code expires
+    the sign-in locally.
+  - The code's lifetime and the waits use a monotonic clock.
+  - A token in any poll answer is stored (an approval missing its `status`) or handed back in
+    `GatewayOffContractTokenError`, never dropped.
+
+### Changed
+
+- Redaction (`redactTokenShapes`, the debug lines, every message built from a path, folder or server text) and
+  every "looks like a pasted secret" refusal (a token id or alias, a knowledge-base id or ref, a page address) cover
+  all four prefixes in any letter case, not only `b6pt_`. A redacted token reads `<its prefix>…`.
+- `gatewayTokenProblem` accepts any of the three prefixes and names the reserved one.
+- `BearerAuthProvider.replaceStoredToken` runs under the secret's lock (shared with sign-in's store and forget).
+
+### Deprecated
+
+- `Gateway.TOKEN_PREFIX` (`b6pt_` alone): use `TOKEN_PREFIXES` to accept and `SECRET_PREFIXES` to recognise.
+  Core no longer reads it.
+
 ## [1.8.1] - 2026-12-05
 
 ### Added

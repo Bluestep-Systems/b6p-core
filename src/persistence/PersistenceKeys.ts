@@ -49,4 +49,10 @@ export enum PublicKeys {
    * @lastreviewed null
    */
   GIT_CREDENTIAL_RESETS = "b6p:git_credential_resets",
+
+  /**
+   * Key for when b6p last tried to renew a device sign-in's token (ISO 8601), so it tries at most once a day.
+   * @lastreviewed null
+   */
+  GATEWAY_RENEWAL = "b6p:gateway_renewal",
 }

@@ -1,7 +1,7 @@
 import type { ScriptRepoOptions } from "@bluestep-systems/b6p-core-bsjs-git";
 import type { B6PUri } from "./B6PUri";
 import type { OrgCacheSettings } from "./cache/OrgCache";
-import type { AuthParams } from "./types";
+import type { AuthParams, GatewayMintedToken, GatewaySignInRecord } from "./types";
 
 // ── File System ─────────────────────────────────────────────────────
 
@@ -190,13 +190,78 @@ export interface GatewayTokenSource {
  */
 export interface GatewayTokenStore {
   /**
-   * Store `next` in place of `expected`. Rejects, leaving the stored token as it was, when the
+   * Store `next` in place of `expected`. `minted` is what the gateway said about `next`, when its answer was on
+   * contract: a device sign-in's record then follows the token (its new id, expiry and scopes); without it the
+   * record keeps all but the id, which becomes unknown. Rejects, leaving the stored token as it was, when the
    * stored token is no longer `expected` (something else replaced it meanwhile) or cannot be
    * written. The check is a compare-then-write, not atomic across processes. Neither value is
    * ever logged or put in an error message.
    * @lastreviewed null
    */
-  replace(expected: string, next: string): Promise<void>;
+  replace(expected: string, next: string, minted?: GatewayMintedToken): Promise<void>;
+}
+
+/**
+ * A stored token and, when a device sign-in made it, its record.
+ * @lastreviewed null
+ */
+export interface GatewayStoredToken {
+  /**
+   * The secret. Never log it or put it in a message.
+   * @lastreviewed null
+   */
+  token: string;
+  /**
+   * The sign-in's record, `null` for a pasted token.
+   * @lastreviewed null
+   */
+  signIn: GatewaySignInRecord | null;
+}
+
+/**
+ * The store behind `core.gateway.signIn` (device sign-in, sign-out, renewal): the same ONE stored token the rest of
+ * the gateway reads, with the record a device sign-in keeps beside it, plus the lock and the timestamp renewal
+ * needs. Nothing here prompts.
+ *
+ * `B6PCore` backs it with the bearer auth provider's secret (`BearerAuthProvider.storeSignIn` and `forget`) and the
+ * persistence's lock ({@link Persistence.withLock}, shared across processes when the persistence has it).
+ * @lastreviewed null
+ */
+export interface GatewaySignInStore {
+  /**
+   * The stored token and its record, `undefined` when none (or only a malformed one) is stored.
+   * @lastreviewed null
+   */
+  read(): Promise<GatewayStoredToken | undefined>;
+  /**
+   * Store `token` with `signIn` in place of whatever is stored, under the store's lock, and read it back.
+   * Resolves to what it replaced (read inside the lock), `undefined` when nothing was stored.
+   * @throws {Error} the write failed or the read-back found something else; neither value is in the message
+   * @lastreviewed null
+   */
+  store(token: string, signIn: GatewaySignInRecord): Promise<GatewayStoredToken | undefined>;
+  /**
+   * Forget the stored token when it is still `expected`, under the store's lock. Resolves `true` when it was
+   * forgotten, `false` when something else is stored now (left as it is).
+   * @lastreviewed null
+   */
+  forget(expected: string): Promise<boolean>;
+  /**
+   * Run `work` holding the sign-in lifecycle lock: one device sign-in's store, renewal or sign-out at a time
+   * (across processes when the persistence can lock). Not re-entrant.
+   * @lastreviewed null
+   */
+  exclusive<T>(work: () => Promise<T>): Promise<T>;
+  /**
+   * When a renewal was last attempted on this computer (ISO 8601), `undefined` when never.
+   * @lastreviewed null
+   */
+  lastRenewAttempt(): Promise<string | undefined>;
+  /**
+   * Record a renewal attempt at `at` (ISO 8601).
+   * @lastreviewed null
+   */
+  recordRenewAttempt(at: string): Promise<void>;
 }
 
 // ── Logging ─────────────────────────────────────────────────────────

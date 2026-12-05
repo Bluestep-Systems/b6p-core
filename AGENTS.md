@@ -49,18 +49,24 @@ are load-bearing rather than stylistic — each records something this repo undi
   base interface is the top object type, so `T extends AuthParams` would constrain nothing and
   `AuthProvider<string>` would type-check. Do not "simplify" it to an empty marker; if you change
   this or the rule above, re-check the other.
-- **One stored `b6pt_` token, two uses.** On the web origin it is a bootstrap, not a per-request
+- **One stored platform token, two uses.** Its prefix is one of `Gateway.TOKEN_PREFIXES` (`b6p_g_`, `b6p_t_`,
+  legacy `b6pt_`); `b6p_o_` is reserved (`RESERVED_TOKEN_PREFIXES`) and never accepted. Every redaction and every
+  "looks like a pasted secret" refusal goes through `redactTokenShapes` / `containsTokenShape` over all four
+  (`SECRET_PREFIXES`), in any letter case: never test for one prefix by hand. On the web origin it is a bootstrap, not a per-request
   credential: `SessionManager.login()` is the only caller of `AuthProvider.authHeaderValue()`, sends
   the bearer once to `LOOKUP_TEST`, then harvests the `JSESSIONID`/`INGRESSCOOKIE` cookies that carry
   every later request. On web-global's gateway the same token *is* sent on every request, with no
   session: `GatewayClient` reads it through `BearerAuthProvider.storedToken()` (never prompts), not
   `authHeaderValue()`, and never through `SessionManager`. The gateway sends it only to its
   configured origin (https, or http on loopback), and it never appears in a message or log line.
-  The gateway side has exactly one write to it: `core.gateway.tokens.rotate()` of the stored token
+  The gateway side writes it in two places only: `core.gateway.tokens.rotate()` of the stored token
   puts the replacement in place through `GatewayTokenStore` →
-  `BearerAuthProvider.replaceStoredToken(expected, next)`, which refuses unless the stored token is
-  still `expected` (an in-process compare-then-write, not atomic across processes; do not claim
-  more). There is never a second stored token. Rotation runs list + rotate + store as ONE
+  `BearerAuthProvider.replaceStoredToken(expected, next, minted)`, which refuses unless the stored token is
+  still `expected`; and `core.gateway.signIn` stores a device sign-in's token (`storeSignIn`) and forgets it on
+  sign-out (`forget(expected)`) through `GatewaySignInStore`. All three run under one lock named for the secret
+  (`exclusive`: across processes only when the persistence can lock; `auth set`/`update` do not take it, so do not
+  claim more). There is never a second stored token. A device sign-in's record rides beside it
+  (`BearerAuthParams.signIn`); a token without one is pasted, and a malformed record is dropped, never the token. Rotation runs list + rotate + store as ONE
   `GatewayClient.sequence()` unit with one token read, so `current`, the token presented and
   `expected` agree and no queued request presents the revoked token. A minted secret that
   *reaches* core is never dropped: a store failure (including a read-back that finds another
@@ -74,12 +80,14 @@ are load-bearing rather than stylistic — each records something this repo undi
   Never quote a user-supplied id-or-alias in a message; it may be a pasted secret.
 - **`core.gateway` is the second subsystem** (`GatewayService`, `src/gateway/`). `GatewayContext`
   extends `PlatformContext` with `gatewayToken` (a `GatewayTokenSource`), `gatewayTokenStore` (a
-  `GatewayTokenStore`, read only by token rotation), `gatewayUrl()` (core config
+  `GatewayTokenStore`, read only by token rotation), `gatewaySignIn` (a `GatewaySignInStore`, read only by
+  `core.gateway.signIn`), `gatewayUrl()` (core config
   `settings.gatewayUrl`, default `https://gateway.bluestep.net`) and `fetchFn`. `tokens`
   (`GatewayTokenService`, the caller's own tokens) sits beside `client` and `git`, and knowledge-base
   and marketplace operations go there too, over that one client, so all REST requests made through
   the client share its sequential queue, and so does every git operation and token rotation
-  (`GatewayClient.sequence`, the one queue primitive); `authHeadersFor` itself is not queued.
+  (`GatewayClient.sequence`, the one queue primitive, which `sequenceAs` and `anonymous` also use);
+  `authHeadersFor` itself is not queued.
   The client never follows a redirect (a 3xx is `redirect-refused`) and refuses a path that resolves
   off the gateway origin. The one exception is `getText`'s `redirectTo`: one redirect, same origin, to exactly the
   path the caller named (a page folder's `README.md`); never widen it. `getText` decides by status before body (a
@@ -99,6 +107,21 @@ are load-bearing rather than stylistic — each records something this repo undi
   through git's objects at its head (`GatewayGit.readFileAtHead`: no working-tree path, symbolic links and
   submodules refused). Errors are `Err.Gateway*`; a git layer maps statuses
   with `gatewayErrorFor` rather than its own table.
+- **`core.gateway.signIn` (`GatewaySignInService`, `src/gateway/GatewaySignIn.ts`) is `b6p auth login`'s core.**
+  The gateway's contract (web-global `devicelogin`, scratch route contract) is the spec: start and poll are
+  `GatewayClient.anonymous` requests (no token, no cookie, never redirected, the server's message never quoted);
+  the token arrives in the poll's answer over TLS (the gateway's X25519 sealing is at rest on its side; there is
+  nothing to unseal here, and nothing should be added that pretends otherwise). A 404 start is `unavailable`. The
+  token a re-login replaces is revoked with its own token (`GatewayClient.sequenceAs`), only when a sign-in on the
+  same gateway made it: a pasted token is never revoked unasked, and no token is ever sent to a gateway other than
+  the one in its record. `renewIfDue` is for consumers' ordinary commands (due at 30 days, 90 days on, once a day,
+  under the renewal lock with the state re-read inside it, never throwing for the gateway) and must never be called
+  from, or hooked under, `mcpHeaders`. The device code and user code never reach a log line or a message.
+  Login and logout pin one origin (`GatewayPin`: a changed setting is refused, never followed); login's store,
+  renewal and logout share one lifecycle lock (`GatewaySignInStore.exclusive`, not re-entrant), and renewal rotates
+  with `expectedToken`. Every token in any poll answer is stored or handed back, an abort included (stored, replaced
+  token left live, said plainly). Server text is shape-checked before it is stored or logged, and only the contract's
+  error codes are passed on. Lifetimes and waits use `performance.now()`, never the wall clock.
 - **`core.gateway.git` (`GatewayGit`) is pure-JS git (isomorphic-git, exact-pinned) and keeps four
   rules.** It runs only on gateway-supplied `gitUrl`s, with the bearer from `authHeadersFor(url)` on
   every request (a foreign origin throws first; a 3xx is `redirect-refused`, never followed; a response whose URL is off
@@ -186,8 +209,8 @@ Subsystems under `src/`: `auth/` (`BearerAuthProvider`), `session/` (`SessionMan
 CSRF, cookies, retry), `network/`, `script/` (`ScriptService`, the script tree, `GitSync` push/pull/audit of the draft
 as a git working tree, `GitIdentity` commit authors, `ServerCompile` reading the platform's build diagnostics),
 `schema/` (`SchemaService`, `core.schema`: super-only schema apply over the org's `/gql`, `SchemaContext` extends `PlatformContext`),
-`gateway/` (`GatewayService`, `GatewayClient`, `GatewayGit`, `GatewayTokenService`, `GatewayMarketplace`, `GatewayKb` —
-web-global's gateway over the `b6pt_` token, pure-JS git through it, the caller's own token
+`gateway/` (`GatewayService`, `GatewayClient`, `GatewayGit`, `GatewayTokenService`, `GatewaySignInService`,
+`GatewayMarketplace`, `GatewayKb` — web-global's gateway over the stored platform token, device sign-in, pure-JS git through it, the caller's own token
 management, marketplace clones and knowledge bases), `gitCredential/` (`GitCredentialService`, git's credential
 helper over the same token), `persistence/`, `cache/` (`OrgCache`, `ScriptMetaDataStore`, `GitCredentialHosts`),
 `data/` (pure parsers and utilities, `ServerVersion`), `constants/`, `update/`, `testing/` (vscode-free doubles,

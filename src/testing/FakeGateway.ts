@@ -170,6 +170,11 @@ export interface FakeGatewayFailure {
    */
   body?: GatewayErrorBody | string;
   /**
+   * Extra response headers, such as `Retry-After`.
+   * @lastreviewed null
+   */
+  headers?: Readonly<Record<string, string>>;
+  /**
    * Serve this failure to the next request with this HTTP method rather than the very next
    * request, leaving requests of other methods alone. Lets a spec fail a `POST` that a `GET`
    * (the token list) precedes.
@@ -177,6 +182,94 @@ export interface FakeGatewayFailure {
    */
   method?: string;
 }
+
+/**
+ * One device sign-in the fake has started (`POST /api/v1/device-logins`), for a spec to steer and inspect.
+ * @lastreviewed null
+ */
+export interface FakeGatewayDeviceLogin {
+  /**
+   * b6p's secret half; a spec checks it never reaches a log line or an error.
+   * @lastreviewed null
+   */
+  readonly deviceCode: string;
+  /**
+   * The code shown to the person, `XXXX-XXXX`.
+   * @lastreviewed null
+   */
+  readonly userCode: string;
+  /**
+   * The start's body as sent (`client`, `clientVersion`, `host`, `platform`).
+   * @lastreviewed null
+   */
+  readonly request: Record<string, unknown>;
+  /**
+   * `pending` until a spec allows or denies it; `delivered` once a poll collected the token.
+   * @lastreviewed null
+   */
+  state: "pending" | "approved" | "denied" | "delivered" | "expired";
+  /**
+   * The interval the fake currently asks for, in seconds.
+   * @lastreviewed null
+   */
+  interval: number;
+  /**
+   * How many polls it has answered.
+   * @lastreviewed null
+   */
+  polls: number;
+  /**
+   * The approved answer, once allowed (secret included).
+   * @lastreviewed null
+   */
+  answer?: Record<string, unknown>;
+}
+
+/**
+ * How {@link FakeGateway.approveDeviceLogin} allows a sign-in. Every member is optional; the defaults are the real
+ * gateway's grant.
+ * @lastreviewed null
+ */
+export interface FakeGatewayDeviceApproval {
+  /**
+   * The claiming account; `null` sends `account: null` (an older replica). Default `{ name: "Ada Lovelace", login:
+   * "ada@example.test" }`.
+   * @lastreviewed null
+   */
+  account?: { name: string; login: string } | null;
+  /**
+   * The owner key the token is filed under (tokens:self lists by owner). Default `"user"`.
+   * @lastreviewed null
+   */
+  owner?: string;
+  /**
+   * The minted token's prefix. Default `b6p_g_`.
+   * @lastreviewed null
+   */
+  prefix?: string;
+  /**
+   * When it expires. Default 90 days from now.
+   * @lastreviewed null
+   */
+  expiresAt?: string | null;
+  /**
+   * Change the approved answer before it is served (an off-contract answer, for a spec).
+   * @lastreviewed null
+   */
+  edit?: (answer: Record<string, unknown>) => void;
+}
+
+/**
+ * The scopes a device sign-in's token gets: the gateway's fixed grant.
+ * @lastreviewed null
+ */
+const DEVICE_LOGIN_SCOPES = ["mcp", "kb:read", "kb:push", "registry:read", "tokens:self"] as const;
+
+/**
+ * The letters of a user code (RFC 8628 §6.1: no vowels, no look-alikes).
+ * @lastreviewed null
+ */
+const USER_CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ";
 
 /**
  * An extra route, checked before the built-in REST routes. The git layer's specs mount the smart
@@ -217,7 +310,9 @@ export interface FakeGatewayRoute {
  * (`GET`/`POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `POST /api/v1/tokens/{id}/rotate`,
  * scope `tokens:self`, with `scope-escalation` and `alias-taken`; refreshable tokens, as web-global
  * proposed them under CU-1k5g91btqvr: `PATCH /api/v1/tokens/{id}` `{refreshable}`, and a rotation's
- * `expiresAt`; see {@link refreshableServed}), and `404 not-found` for anything else.
+ * `expiresAt`; see {@link refreshableServed}), device sign-in (`POST /api/v1/device-logins` and `.../poll`, no token,
+ * steered with {@link approveDeviceLogin}, {@link denyDeviceLogin}, {@link expireDeviceLogin}, {@link slowDownPolls};
+ * 404 when {@link deviceLoginEnabled} is off) and `GET /api/v1/auth/options`, and `404 not-found` for anything else.
  * A rotation honours `Idempotency-Key`: a retry with the same presenting token and key within 10
  * minutes gets the first attempt's answer and rotates nothing (see {@link loseNextRotateAnswer}).
  * Tokens are granted explicitly with their scopes; a request without one is `401 token-missing`,
@@ -270,6 +365,37 @@ export class FakeGateway {
    * @lastreviewed null
    */
   internalAccessUnsupported = false;
+
+  /**
+   * When `false`, device sign-in is switched off (`gateway.device-login.enabled`): its routes answer 404 and the
+   * sign-in options say `deviceLogin: false`. Default `true`.
+   * @lastreviewed null
+   */
+  deviceLoginEnabled = true;
+
+  /**
+   * The interval, in seconds, a started sign-in asks b6p to poll at. Default 5, as the gateway.
+   * @lastreviewed null
+   */
+  deviceLoginInterval = 5;
+
+  /**
+   * Every device sign-in started, in order.
+   * @lastreviewed null
+   */
+  readonly deviceLogins: FakeGatewayDeviceLogin[] = [];
+
+  /**
+   * Milliseconds each poll waits before it is answered (to stop a sign-in while a poll is under way).
+   * @lastreviewed null
+   */
+  deviceLoginDelayMs = 0;
+
+  /**
+   * When positive, that many of the next polls of a pending sign-in answer `slow-down` (+5 s each).
+   * @lastreviewed null
+   */
+  slowDownPolls = 0;
 
   /**
    * How many rotations actually happened (a replay does not count).
@@ -438,6 +564,75 @@ export class FakeGateway {
   }
 
   /**
+   * Allow the latest pending device sign-in, as the browser's Allow does: mint its token (the gateway's grant: the
+   * five b6p scopes, 90 days, refreshable, named `b6p on <host> <yyyy-MM-dd HH:mm>`) and hold it for the next poll.
+   * @throws {Error} no sign-in is pending
+   * @lastreviewed null
+   */
+  approveDeviceLogin(options: FakeGatewayDeviceApproval = {}): FakeGatewayToken {
+    const login = this.pendingDeviceLogin();
+    const n = ++this.tokenSerial;
+    const secret = `${options.prefix ?? "b6p_g_"}${randomBytes(24).toString("hex")}`;
+    const started = new Date();
+    const stamp = started.toISOString().slice(0, 16).replace("T", " ");
+    const host = typeof login.request.host === "string" ? login.request.host : "computer";
+    const record: FakeGatewayToken = {
+      secret,
+      id: `tok_${n}`,
+      alias: `b6p on ${host} ${stamp}`,
+      owner: options.owner ?? "user",
+      scopes: [...DEVICE_LOGIN_SCOPES],
+      createdAt: started.toISOString(),
+      expiresAt:
+        options.expiresAt === undefined
+          ? new Date(started.getTime() + DEFAULT_TOKEN_LIFETIME_MS).toISOString()
+          : options.expiresAt,
+      lastUsedAt: null,
+      refreshable: true,
+    };
+    this.issuedSecrets.push(secret);
+    this.tokens.set(secret, record);
+    const answer: Record<string, unknown> = {
+      status: "approved",
+      token: secret,
+      tokenId: record.id,
+      alias: record.alias,
+      scopes: [...record.scopes],
+      expiresAt: record.expiresAt,
+      refreshable: true,
+      account: options.account === undefined ? { name: "Ada Lovelace", login: "ada@example.test" } : options.account,
+    };
+    options.edit?.(answer);
+    login.answer = answer;
+    login.state = "approved";
+    return { ...record, scopes: [...record.scopes] };
+  }
+
+  /**
+   * Deny the latest pending device sign-in, as the browser's Deny does.
+   * @lastreviewed null
+   */
+  denyDeviceLogin(): void {
+    this.pendingDeviceLogin().state = "denied";
+  }
+
+  /**
+   * Expire the latest pending device sign-in (its ten minutes are up).
+   * @lastreviewed null
+   */
+  expireDeviceLogin(): void {
+    this.pendingDeviceLogin().state = "expired";
+  }
+
+  private pendingDeviceLogin(): FakeGatewayDeviceLogin {
+    const login = [...this.deviceLogins].reverse().find((l) => l.state === "pending");
+    if (!login) {
+      throw new Error("No device sign-in is pending.");
+    }
+    return login;
+  }
+
+  /**
    * Mount an extra route; see {@link FakeGatewayRoute}.
    * @lastreviewed null
    */
@@ -484,6 +679,10 @@ export class FakeGateway {
       const failure = at < 0 ? undefined : this.failures.splice(at, 1)[0];
       if (failure) {
         sendFailure(res, failure);
+        return;
+      }
+
+      if (await this.handleDeviceLogin(method, url.pathname, body, res)) {
         return;
       }
 
@@ -556,6 +755,98 @@ export class FakeGateway {
     } finally {
       this.inFlight--;
     }
+  }
+
+  /**
+   * The anonymous device sign-in routes and the sign-in options, answered as web-global's gateway does (its route
+   * contract). They read no token. Returns `false`, having sent nothing, for any other request.
+   * @lastreviewed null
+   */
+  private async handleDeviceLogin(
+    method: string,
+    pathname: string,
+    body: string,
+    res: http.ServerResponse
+  ): Promise<boolean> {
+    if (method === "GET" && pathname === Gateway.Paths.AUTH_OPTIONS) {
+      sendJson(res, 200, {
+        password: false,
+        factors: [],
+        sso: [{ id: "microsoft" }],
+        deviceLogin: this.deviceLoginEnabled,
+      });
+      return true;
+    }
+    if (pathname !== Gateway.Paths.DEVICE_LOGINS && pathname !== Gateway.Paths.DEVICE_LOGIN_POLL) {
+      return false;
+    }
+    if (!this.deviceLoginEnabled) {
+      res.writeHead(404).end();
+      return true;
+    }
+    if (method !== "POST") {
+      sendJson(res, 404, { error: "not-found", message: "Not found." });
+      return true;
+    }
+    const request = parseObject(body);
+    if (pathname === Gateway.Paths.DEVICE_LOGINS) {
+      const host = request?.host;
+      if (
+        request === null ||
+        typeof request.client !== "string" ||
+        request.client.length === 0 ||
+        typeof host !== "string" ||
+        host.trim().length === 0 ||
+        [...host.trim()].length > 40
+      ) {
+        sendJson(res, 400, { error: "invalid-request", message: "Expected client and host." });
+        return true;
+      }
+      const letters = Array.from(randomBytes(8), (b) => USER_CODE_LETTERS[b % USER_CODE_LETTERS.length]).join("");
+      const login: FakeGatewayDeviceLogin = {
+        deviceCode: randomBytes(32).toString("base64url"),
+        userCode: `${letters.slice(0, 4)}-${letters.slice(4)}`,
+        request,
+        state: "pending",
+        interval: this.deviceLoginInterval,
+        polls: 0,
+      };
+      this.deviceLogins.push(login);
+      sendJson(res, 201, {
+        deviceCode: login.deviceCode,
+        userCode: login.userCode,
+        verificationUri: `${this.url}/device`,
+        expiresIn: 600,
+        interval: login.interval,
+      });
+      return true;
+    }
+    if (request === null || typeof request.deviceCode !== "string") {
+      sendJson(res, 400, { error: "invalid-request", message: "Expected a JSON object: deviceCode (a string)" });
+      return true;
+    }
+    if (this.deviceLoginDelayMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, this.deviceLoginDelayMs));
+    }
+    const login = this.deviceLogins.find((l) => l.deviceCode === request.deviceCode);
+    if (login) {
+      login.polls++;
+    }
+    if (!login || login.state === "expired" || login.state === "delivered") {
+      sendJson(res, 410, { error: "login-expired", message: "This code has expired or was used." });
+    } else if (login.state === "denied") {
+      sendJson(res, 403, { error: "login-denied", message: "The sign-in was denied in the browser" });
+    } else if (login.state === "approved") {
+      login.state = "delivered";
+      sendJson(res, 200, login.answer ?? {});
+    } else if (this.slowDownPolls > 0) {
+      this.slowDownPolls--;
+      login.interval += 5;
+      sendJson(res, 200, { status: "slow-down", interval: login.interval });
+    } else {
+      sendJson(res, 200, { status: "pending", interval: login.interval });
+    }
+    return true;
   }
 
   /**
@@ -1380,6 +1671,9 @@ function sendJson(res: http.ServerResponse, status: number, body: object): void 
 }
 
 function sendFailure(res: http.ServerResponse, failure: FakeGatewayFailure): void {
+  for (const [name, value] of Object.entries(failure.headers ?? {})) {
+    res.setHeader(name, value);
+  }
   if (failure.body === undefined) {
     res.writeHead(failure.status).end();
   } else if (typeof failure.body === "string") {

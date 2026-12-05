@@ -220,7 +220,8 @@ input) is the consumer's to explain.
 ### Gateway
 
 `core.gateway.client` ([`GatewayClient`](src/gateway/GatewayClient.ts)) talks to web-global's gateway
-with the same `b6pt_` access token `BearerAuthProvider` already stores: it reads the stored token on
+with the same platform access token `BearerAuthProvider` already stores (`b6p_g_`, `b6p_t_` or legacy
+`b6pt_`; see [Token prefixes](#token-prefixes)): it reads the stored token on
 every request (never prompting) and sends it as `Authorization: Bearer <token>`. There is no session
 or login on this origin. REST requests through the client run one at a time; redirects are never
 followed (the one exception is `getText`'s folder redirect, below), and a request path that resolves off the
@@ -234,7 +235,80 @@ thrown as what it is even if its body then breaks off; only a 2xx whose body bre
 configuration read again. An HTML answer is `GatewayUnexpectedResponseError` (`not-text`). Requests go through
 the injected `fetchFn`, which reads no configuration files. Every request (JSON ones too) is classified by
 status before its body: a 4xx whose body breaks off is still that 4xx. A request path is logged and quoted
-only with anything token-shaped (`b6pt_…`, any case) replaced.
+only with anything token-shaped (any of the four prefixes, any case) replaced.
+
+#### Token prefixes
+
+`Gateway.TOKEN_PREFIXES` is the set b6p accepts, stores and sends: `b6p_g_` (a global user's token), `b6p_t_` (a
+tenant's own user's token) and the legacy `b6pt_` (still accepted, never minted again). `b6p_o_` is reserved for
+OAuth (`Gateway.RESERVED_TOKEN_PREFIXES`): never accepted as a platform token (`token-malformed`, nothing sent),
+but redacted like the others. `gatewayTokenProblem` checks the prefix and that the rest is printable ASCII (the
+alphabet after the prefix is the platform's business). `Gateway.SECRET_PREFIXES` is all four:
+`redactTokenShapes` replaces any of them, in any letter case, and what follows up to a delimiter, with
+`<prefix>…`; `containsTokenShape` is the check behind every "looks like a pasted secret" refusal (an id, alias,
+page or knowledge-base ref).
+
+#### Sign-in (`b6p auth login`)
+
+`core.gateway.signIn` ([`GatewaySignInService`](src/gateway/GatewaySignIn.ts)) is the gateway's device sign-in,
+modelled on `gh auth login`, plus sign-out, renewal and an offline status of the one stored token.
+
+```typescript
+const result = await core.gateway.signIn.login({
+  onCode: ({ userCode, verificationUri, expiresAt }) => print(userCode, verificationUri), // then maybe open the page
+  clientVersion: "1.8.0", // the consumer's version, shown on the confirm page
+  signal, // Ctrl-C → GatewayDeviceLoginError "aborted"
+}); // → { gateway, account, alias, tokenId, scopes, expiresAt, refreshable, replaced }
+await core.gateway.signIn.logout({ revokePasted: false }); // → { wasSignedIn, method, alias, account, revoked, problem, forgotten }
+await core.gateway.signIn.renewIfDue(); // ordinary commands only: → { renewed, reason, expiresAt, error }
+await core.gateway.signIn.renewIfDue({ force: true }); // b6p auth refresh
+await core.gateway.signIn.status(); // offline: { signedIn, method: "login" | "pasted", tokenPrefix, alias, account, expiresAt, daysLeft, renewDue, … }
+await core.gateway.signIn.available(); // GET /api/v1/auth/options → deviceLogin === true
+```
+
+- **Login** starts (`POST /api/v1/device-logins` with `client: "b6p"`, `clientVersion`, `host` = the computer's
+  name, cleaned and cut to 40 characters, and `platform`), hands the user code and page to `onCode`, then polls
+  (`POST /api/v1/device-logins/poll`, the device code in the body) at the gateway's interval plus a little jitter:
+  longer after `slow-down` (+5 s) or a `429` (at least `Retry-After`); an unanswered poll (offline, 502/503/504) is
+  polled again until the code expires. Neither request carries a token or cookie. The scopes (`mcp, kb:read,
+  kb:push, registry:read, tokens:self`), 90-day lifetime, refreshability and name (`b6p on <host> <yyyy-MM-dd
+  HH:mm>`) are the gateway's; b6p asks for none of them. The approved answer carries the token in plain JSON over
+  TLS: the gateway's X25519 sealing is at rest on its side, and b6p has nothing to unseal.
+- **Stored** as the one bearer token, with its record (`BearerAuthParams.signIn`: gateway, token id, alias, account,
+  scopes, expiry, refreshable). A token stored without one (`b6p auth set`, or before 1.9.0) is **pasted**.
+- **Re-login** revokes the token it replaced when a sign-in on this gateway made it, presenting that token itself
+  (`tokens:self`), after the new one is stored; `replaced` says whether it was revoked and why not (`pasted`,
+  `other-gateway`, `unreachable`, `already-gone`, `scope-missing`, `failed`). A pasted token is never revoked, and a
+  token is never sent to a gateway other than the one that made it.
+- **Refusals**: `GatewayDeviceLoginError` with `reason` `unavailable` (the start answered 404: the gateway's switch
+  is off or it predates device sign-in), `denied`, `expired`, `rate-limited` (`retryAfterSeconds`) or `aborted`;
+  `GatewayUnavailableError` for a start that went unanswered or `503 unavailable`. An approval whose answer is
+  malformed, or whose token is not a platform token (a `b6p_o_` one), is `GatewayOffContractTokenError`
+  (`operation: "login"`, the secret carried non-enumerably, not stored); one that cannot be stored is
+  `GatewayTokenStoreError` (the token in `replacement`).
+- **Logout** revokes a login-made token (a pasted one only with `revokePasted`) and forgets it whatever the gateway
+  says; offline, it forgets it and says the token stays live (`problem: "unreachable"`).
+- **Renewal**: when a login-made, refreshable token has 30 days or fewer left, `renewIfDue` rotates it
+  (`tokens.rotate`) to 90 days from now and stores the replacement with its record. At most one attempt a day per
+  computer (`force` overrides), one at a time under a lock, the state re-read inside it. It never throws for the
+  gateway: a failure is `reason: "failed"` with `error` (a `GatewayTokenStoreError` there carries a rotated
+  replacement that must be shown). Call it before an ordinary command's gateway work; **never** from the MCP
+  header helper, which never renews (a rotation revokes the secret the helper is handing out).
+- **One gateway, one lock.** Login and logout pin the configured origin for the whole operation (a `gatewayUrl`
+  changed meanwhile is refused, nothing sent); login's store, renewal and logout share one lifecycle lock, and
+  renewal rotates only the token it read (`tokens.rotate(id, { expectedToken, origin })`).
+- **Stopping.** `signal` reaches queued and in-flight requests. An approval that arrives after the stop is stored
+  and the replaced token is left live: `GatewayDeviceLoginError` `aborted` with `signedIn: true` says so.
+- **Waiting** honours `Retry-After` and `slow-down` in full; a wait past the code's life expires it locally. The
+  lifetime is measured on a monotonic clock.
+- **Every received token is kept**: an approval missing its `status` is stored; a token in any other answer comes back
+  in `GatewayOffContractTokenError`. The alias, token id, scopes and account are shape-checked; only the contract's
+  error codes reach a message.
+- Never logged, never in a message: the device code, the user code (it goes only to `onCode`) and any token.
+
+`FakeGateway` serves both routes and `GET /api/v1/auth/options`; a spec steers a sign-in with
+`approveDeviceLogin({ account, prefix, expiresAt, edit })`, `denyDeviceLogin()`, `expireDeviceLogin()`,
+`slowDownPolls` and `deviceLoginEnabled`, and reads `deviceLogins`.
 
 #### MCP header helper
 
@@ -242,7 +316,7 @@ An MCP client (Claude Code's `headersHelper`, Codex's `http_headers_helper`) can
 `Authorization` header from b6p instead of an environment variable:
 
 ```typescript
-const headers = await core.gateway.mcpHeaders({ url: process.env.CLAUDE_CODE_MCP_SERVER_URL }); // { Authorization: "Bearer b6pt_…" }
+const headers = await core.gateway.mcpHeaders({ url: process.env.CLAUDE_CODE_MCP_SERVER_URL }); // { Authorization: "Bearer b6p_g_…" }
 const check = await core.gateway.mcpCheck(); // { accepted, problem, scope, status, token: { alias, scopes, expiresAt, refreshable } | null, scopes: { mcp, "kb:read" } }
 ```
 
@@ -250,7 +324,7 @@ const check = await core.gateway.mcpCheck(); // { accepted, problem, scope, stat
   (refreshed) token is picked up at the MCP client's next connect or its retry after a 401. `url`, when
   given, must be on the gateway's origin (`GatewayConfigError` otherwise, the URL not quoted), so a
   configuration naming the helper for another server cannot obtain the token. Signed out is
-  `GatewayAuthError` `token-missing`; a stored value that is not a `b6pt_` token is `token-malformed`.
+  `GatewayAuthError` `token-missing`; a stored value that is not a platform token is `token-malformed`.
   The consumer prints the header and nothing else; it never goes in a message or log line.
 - `mcpCheck` says whether `/mcp` takes the token, and why not: `token-missing`, `token-malformed`,
   `token-invalid` (expired or revoked; the gateway does not say which), `scope-missing` (`scope`, usually
@@ -273,7 +347,7 @@ Failures are typed, all extending `Err.GatewayError` (`status`, `code`):
 
 | Error                                                                 | When                                                                                                                                                                                                                                                            |
 | --------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GatewayAuthError` (`reason`)                                         | `token-missing` (none stored; thrown before sending), `token-invalid` (401), `token-malformed` (not a `b6pt_` token; nothing sent)                                                                                                                              |
+| `GatewayAuthError` (`reason`)                                         | `token-missing` (none stored; thrown before sending), `token-invalid` (401), `token-malformed` (not a platform token; nothing sent)                                                                                                                              |
 | `GatewayScopeError` (`scope`)                                         | `403 scope-missing`                                                                                                                                                                                                                                             |
 | `GatewayNotPermittedError`                                            | `403 not-permitted`                                                                                                                                                                                                                                             |
 | `GatewayNotFoundError`                                                | `404` (also for something that exists but is not visible)                                                                                                                                                                                                       |
@@ -295,8 +369,9 @@ Failures are typed, all extending `Err.GatewayError` (`status`, `code`):
 | `GatewayPreconditionFailedError` / `GatewayPreconditionRequiredError` | a knowledge-base change whose `If-Match` is stale (`412`) or missing (`428`)                                                                                                                                                                                    |
 | `GatewayAccessRefusedError`                                           | `400` on a create or change that named `access` (a `GatewayInvalidRequestError`)                                                                                                                                                                                |
 | `GatewayKbPageError` (`reason`, `gatewayReason`, `source`)          | a page read failed: `bad-page`, `not-found` (`source` `gateway` or `clone`), `no-clone`, `no-fallback`, `not-a-clone`, `clone-mismatch`, `clone-refused` |
+| `GatewayDeviceLoginError` (`reason`, `retryAfterSeconds`)          | a device sign-in ended without a token: `unavailable` (404: not offered), `denied`, `expired`, `rate-limited`, `aborted` |
 | `GatewayKnowledgeBasePushNotPermittedError` (`ref`)                   | a push to a KB whose listing says `canPush: false` (a `GatewayNotPermittedError`)                                                                                                                                                                               |
-| `GatewayInvalidArgumentError`                                         | refused before sending: an empty alias or scope list, an expiry that is not a date, a pasted `b6pt_` secret where an id or alias belongs (token operations), or a relative path with no absolute `cwd` to resolve it against (core never reads `process.cwd()`) |
+| `GatewayInvalidArgumentError`                                         | refused before sending: an empty alias or scope list, an expiry that is not a date, a pasted secret (any token prefix) where an id or alias belongs (token operations), or a relative path with no absolute `cwd` to resolve it against (core never reads `process.cwd()`) |
 | `GatewayWorkingCopyError` (`reason`)                                  | the local folder cannot be used: `not-empty`, `not-a-clone`, `detached`, `no-upstream`, `diverged`, `ref-not-found`, `unsafe-target` (git layer), `wrong-repository` (knowledge-base pull)                                                                      |
 
 `core.gateway.client.sequence((seq) => …)` runs a unit as one queue entry: nothing else on the
@@ -346,7 +421,7 @@ caller's **own** tokens. Every call needs the `tokens:self` scope on the stored 
 const tokens = await core.gateway.tokens.list(); // [{ id, alias, scopes, createdAt (null for old tokens), expiresAt, lastUsedAt (approximate), current, refreshable, neverExpires, expired }] - expired tokens are listed too
 const minted = await core.gateway.tokens.create({ alias: "ci", scopes: ["kb:read"] }); // 90 days by default
 minted.expiryCapped; // null, or { cappedTo, requested: "90d" } when the 90-day default was cut to the stored token's own expiry
-minted.token; // the b6pt_ secret, shown this once; expiresAt: null mints one that never expires (neverExpires: true)
+minted.token; // the secret, shown this once; expiresAt: null mints one that never expires (neverExpires: true)
 await core.gateway.tokens.revoke("ci"); // id or alias → { id, alias, revokedCurrent }
 await core.gateway.tokens.rotate("laptop"); // → { replaced, token, rotatedCurrent }
 await core.gateway.tokens.rotate("ci", { days: 90 }); // a refreshable token only: the replacement expires 90 days from now
@@ -356,7 +431,7 @@ await core.gateway.tokens.create({ alias: "ci", scopes: ["kb:read"], refreshable
 
 - An id or alias is trimmed and resolved through `list()` first: no match is `GatewayNotFoundError`,
   a value that is one token's id and another's alias is `GatewayTokenAmbiguousError`, and a value
-  containing `b6pt_` anywhere (a pasted secret) is refused (`GatewayInvalidArgumentError`) without
+  containing a token prefix anywhere (`b6p_g_`, `b6p_t_`, `b6pt_`, `b6p_o_`, any case: a pasted secret) is refused (`GatewayInvalidArgumentError`) without
   being sent. Nothing is revoked or rotated in any of these cases, and no message quotes the value.
 - `create` refuses an empty or whitespace alias, an empty scope list or an expiry that is not a
   strict ISO 8601 date-time with a time zone (`2027-02-01T00:00:00Z`, `…+05:30`; a plain date,
@@ -564,7 +639,7 @@ const changed = await core.gateway.kb.update(kb.id, etag, { title: "Docs", acces
   CU-1k5g91btrrn deployed), since an older gateway refuses them (`GatewayAccessRefusedError`) or, worse, lets any
   signed-in user read a kind it does not know. A gateway that knows them on a web-global that does not refuses with
   `503 registry-unavailable` (`GatewayUnavailableError`), nothing changed. An `unknown` access (a kind newer than
-  this core) must never be treated as more open than `fleet-supers`, and never as public; it is never sent back: `create`/`update` refuse it, and any access with a key beyond `kind` (a permission object, say), with `GatewayInvalidArgumentError` before sending. `detail`, `update` and `read` also refuse an id or ref that contains `b6pt_` (taken for a pasted token) before any request or message. `access` is
+  this core) must never be treated as more open than `fleet-supers`, and never as public; it is never sent back: `create`/`update` refuse it, and any access with a key beyond `kind` (a permission object, say), with `GatewayInvalidArgumentError` before sending. `detail`, `update` and `read` also refuse an id or ref that contains a token prefix (taken for a pasted token) before any request or message. `access` is
   absent from a detail or listing entry when the gateway did not report one. Making a knowledge base public
   makes every commit reachable from its live branch, files since deleted included, readable by anyone.
 - Errors: `412` is `GatewayPreconditionFailedError` (changed since read; read again), `428`
@@ -582,7 +657,7 @@ checks), `failNext` and `route` (for mounting git smart-HTTP handlers).
 ### git's credential helper
 
 `core.gitCredential` ([`GitCredentialService`](src/gitCredential/GitCredentialService.ts)) lets plain `git` in a
-knowledge-base clone (the gateway) or a script's `draft/` folder (a tenant's git proxy) use the stored `b6pt_`
+knowledge-base clone (the gateway) or a script's `draft/` folder (a tenant's git proxy) use the stored platform
 token without asking, the way `gh auth setup-git` does for github.com. Both git proxies take the token as the Basic
 password, so git needs nothing else: no CSRF token and no session.
 
