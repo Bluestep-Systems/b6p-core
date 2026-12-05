@@ -400,7 +400,7 @@ type Send = (method: string, path: string, options?: GatewayRequestOptions) => P
  * `GET /api/v1/tokens`, parsed.
  * @lastreviewed null
  */
-async function listVia(send: Send): Promise<GatewayTokenSummary[]> {
+export async function listVia(send: Send): Promise<GatewayTokenSummary[]> {
   return (await listSupport(send)).tokens;
 }
 

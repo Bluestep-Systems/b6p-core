@@ -1627,6 +1627,59 @@ export namespace Err {
     }
   }
 
+  /**
+   * A knowledge-base page could not be read (`core.gateway.kb.readPage`). `reason` says why:
+   * - `bad-page`: the page address is not one this reads (an absolute path, `..`, a backslash, a
+   *   control character, or an access token); nothing was sent;
+   * - `not-found`: the gateway answered 404, or the clone has no such page. Final: a 404 is never
+   *   followed by a clone read, because the gateway answers 404 for a page this user may not see too;
+   * - `no-clone`: the gateway did not answer (see `gatewayReason`) and no clone was given;
+   * - `no-fallback`: the gateway did not answer and the caller asked for no clone read;
+   * - `not-a-clone`: the folder given is not a git clone (or its `.git` is a link or a file);
+   * - `clone-mismatch`: the folder is a clone of another repository;
+   * - `clone-refused`: the page in the clone is a symbolic link or a submodule, which is never read.
+   * The message never quotes an access token.
+   * @lastreviewed null
+   */
+  export class GatewayKbPageError extends GatewayError {
+    /**
+     * Which of the situations above it was.
+     * @lastreviewed null
+     */
+    readonly reason:
+      | "bad-page"
+      | "not-found"
+      | "no-clone"
+      | "no-fallback"
+      | "not-a-clone"
+      | "clone-mismatch"
+      | "clone-refused";
+    /**
+     * Why the gateway did not answer with the page, when it did not (`no-token`, `refused`, `unavailable`,
+     * `unexpected` or `no-route`); `null` when the gateway was not the problem.
+     * @lastreviewed null
+     */
+    readonly gatewayReason: "no-token" | "refused" | "unavailable" | "unexpected" | "no-route" | null;
+    /**
+     * For `not-found`: where the answer came from (`gateway` or `clone`). Otherwise `null`.
+     * @lastreviewed null
+     */
+    readonly source: "gateway" | "clone" | null;
+    constructor(
+      message: string,
+      reason: GatewayKbPageError["reason"],
+      gatewayReason: GatewayKbPageError["gatewayReason"] = null,
+      source: GatewayKbPageError["source"] = null,
+      status: number | null = null
+    ) {
+      super(message, status, reason);
+      this.name = "GatewayKbPageError";
+      this.reason = reason;
+      this.gatewayReason = gatewayReason;
+      this.source = source;
+    }
+  }
+
   // Git credential helper errors
 
   /**

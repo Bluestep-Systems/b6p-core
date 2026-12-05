@@ -91,11 +91,13 @@ export type { SchemaGenerateOptions, SchemaTestOptions, SchemaTestThenApplyResul
 
 // ─── Gateway (web-global) ────────────────────────────────────────────
 export { GatewayService } from "./gateway/GatewayService";
+export type { GatewayMcpCheck, GatewayMcpProblem, GatewayMcpTokenInfo } from "./gateway/GatewayService";
 export { GatewayGit } from "./gateway/GatewayGit";
 export type {
   GatewayCloneOptions,
   GatewayCloneResult,
   GatewayGitOptions,
+  GatewayHeadFile,
   GatewayGitInspection,
   GatewayGitStatus,
   GatewayGitStatusOptions,
@@ -108,6 +110,9 @@ export type { GatewayMarketplacePullOptions, GatewayMarketplacePullResult } from
 export { GatewayKb } from "./gateway/GatewayKb";
 export type {
   GatewayKbListOptions,
+  GatewayKbPage,
+  GatewayKbPageFallbackReason,
+  GatewayKbReadPageOptions,
   GatewayKbPullOptions,
   GatewayKbPullResult,
   GatewayKbPushOptions,
@@ -116,9 +121,12 @@ export type {
 export { GatewayClient, gatewayErrorFor, parseGatewayOrigin } from "./gateway/GatewayClient";
 export type {
   GatewayClientOptions,
+  GatewayMcpProbe,
   GatewayRequestOptions,
   GatewayResponse,
   GatewaySequence,
+  GatewayTextOptions,
+  GatewayTextResponse,
 } from "./gateway/GatewayClient";
 export type { GatewayContext, GatewayFetch } from "./gateway/GatewayContext";
 export { gatewayTokenProblem, redactToken } from "./gateway/GatewayToken";

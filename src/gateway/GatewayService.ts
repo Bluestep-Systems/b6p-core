@@ -4,7 +4,76 @@ import { GatewayKb } from "./GatewayKb";
 import type { GatewayGitOptions } from "./GatewayGit";
 import { GatewayMarketplace } from "./GatewayMarketplace";
 import type { GatewayContext } from "./GatewayContext";
-import { GatewayTokenService } from "./GatewayTokenService";
+import { GatewayTokenService, listVia } from "./GatewayTokenService";
+import { Err } from "../Err";
+
+/**
+ * Why the gateway's `/mcp` would not take the stored token ({@link GatewayService.mcpCheck}):
+ * - `token-missing`: no token is stored (signed out); nothing was sent;
+ * - `token-malformed`: what is stored is not a `b6pt_` token; nothing was sent;
+ * - `token-invalid`: the gateway did not accept it: it has expired or was revoked (the gateway does not say which);
+ * - `scope-missing`: the token lacks a scope `/mcp` needs (`scope` names it when the gateway did);
+ * - `not-permitted`: any other 403.
+ * @lastreviewed null
+ */
+export type GatewayMcpProblem =
+  | "token-missing"
+  | "token-malformed"
+  | "token-invalid"
+  | "scope-missing"
+  | "not-permitted";
+
+/**
+ * The stored token's own row, from the caller's token list (needs `tokens:self`).
+ * @lastreviewed null
+ */
+export interface GatewayMcpTokenInfo {
+  alias: string;
+  scopes: string[];
+  /**
+   * When it expires, `null` for never.
+   * @lastreviewed null
+   */
+  expiresAt: string | null;
+  /**
+   * Whether a rotation may give it a new expiry (`core.gateway.tokens.rotate(alias, { days })`).
+   * @lastreviewed null
+   */
+  refreshable: boolean;
+}
+
+/**
+ * What {@link GatewayService.mcpCheck} found.
+ * @lastreviewed null
+ */
+export interface GatewayMcpCheck {
+  /**
+   * `true` when `/mcp` took the token.
+   * @lastreviewed null
+   */
+  accepted: boolean;
+  /**
+   * Why not, when `accepted` is `false`; otherwise `null`.
+   * @lastreviewed null
+   */
+  problem: GatewayMcpProblem | null;
+  /**
+   * For `scope-missing`: the scope the gateway named, else `null`.
+   * @lastreviewed null
+   */
+  scope: string | null;
+  /**
+   * The status `/mcp` answered, `null` when nothing was sent.
+   * @lastreviewed null
+   */
+  status: number | null;
+  /**
+   * The token's own row when it was accepted and may list the caller's tokens (`tokens:self`); otherwise `null`.
+   * A consumer reads `expiresAt` and `refreshable` from it to say when to rotate.
+   * @lastreviewed null
+   */
+  token: GatewayMcpTokenInfo | null;
+}
 
 /**
  * The gateway subsystem: web-global's gateway (`gateway.bluestep.net`), reached for knowledge bases
@@ -53,5 +122,76 @@ export class GatewayService {
     this.tokens = new GatewayTokenService(this.client, ctx);
     this.marketplace = new GatewayMarketplace(this.client, this.git);
     this.kb = new GatewayKb(this.client, this.git);
+  }
+
+  /**
+   * The `Authorization` header for the gateway's `/mcp`, from the stored token, for an MCP client's header
+   * helper. Offline and uncached: see {@link GatewayClient.mcpHeaders}.
+   *
+   * @throws {Err.GatewayConfigError} `url` is given and is not on the gateway's origin
+   * @throws {Err.GatewayAuthError} `token-missing` (signed out) or `token-malformed`
+   * @lastreviewed null
+   */
+  mcpHeaders(options: { url?: string } = {}): Promise<{ Authorization: string }> {
+    return this.client.mcpHeaders(options);
+  }
+
+  /**
+   * Whether the gateway's `/mcp` takes the stored token, and why not: signed out, malformed, not live (expired
+   * or revoked), a missing scope, or not permitted.
+   *
+   * `/mcp`'s scope filter passes a token that is not live through (the tool then refuses it), so a `ping` alone
+   * proves nothing. Liveness comes from `GET /api/v1/tokens`, whose authenticator checks the token: `401` is
+   * `token-invalid`; `200` is live, with the token's own row (expiry, refreshable); a `403` (no `tokens:self`) is
+   * live too, the row unknown. Only then is `/mcp` asked whether it refuses the token's scope. Both requests run as
+   * ONE queue entry with ONE token read, so the verdict and the row describe the same token. The token is in no
+   * message.
+   *
+   * @throws {Err.GatewayError} the verdict could not be established: a 404, 429, 5xx, network failure, redirect
+   *   or any other answer from either request (`GatewayUnavailableError` for 502/503/504 and the network)
+   * @lastreviewed null
+   */
+  mcpCheck(): Promise<GatewayMcpCheck> {
+    const refused = (
+      problem: GatewayMcpProblem,
+      status: number | null,
+      scope: string | null = null
+    ): GatewayMcpCheck => ({ accepted: false, problem, scope, status, token: null });
+    return this.client.sequence(async (seq) => {
+      try {
+        await seq.token();
+      } catch (error) {
+        if (error instanceof Err.GatewayAuthError && error.reason !== "token-invalid") {
+          return refused(error.reason, null);
+        }
+        throw error;
+      }
+      let token: GatewayMcpTokenInfo | null = null;
+      try {
+        const own = (await listVia(seq.request)).find((entry) => entry.current);
+        if (own !== undefined) {
+          token = { alias: own.alias, scopes: own.scopes, expiresAt: own.expiresAt, refreshable: own.refreshable };
+        }
+      } catch (error) {
+        if (error instanceof Err.GatewayAuthError) {
+          return refused("token-invalid", error.status);
+        }
+        // A 403 comes after the authenticator took the token: live, but its row may not be read.
+        if (!(error instanceof Err.GatewayScopeError || error instanceof Err.GatewayNotPermittedError)) {
+          throw error;
+        }
+      }
+      const { refusal, status } = await this.client.mcpProbe(seq);
+      if (refusal instanceof Err.GatewayAuthError) {
+        return refused("token-invalid", status);
+      }
+      if (refusal instanceof Err.GatewayScopeError) {
+        return refused("scope-missing", status, refusal.scope);
+      }
+      if (refusal !== null) {
+        return refused("not-permitted", status);
+      }
+      return { accepted: true, problem: null, scope: null, status, token };
+    });
   }
 }
