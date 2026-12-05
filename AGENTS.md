@@ -81,7 +81,20 @@ are load-bearing rather than stylistic — each records something this repo undi
   the client share its sequential queue, and so does every git operation and token rotation
   (`GatewayClient.sequence`, the one queue primitive); `authHeadersFor` itself is not queued.
   The client never follows a redirect (a 3xx is `redirect-refused`) and refuses a path that resolves
-  off the gateway origin. Errors are `Err.Gateway*`; a git layer maps statuses
+  off the gateway origin. The one exception is `getText`'s `redirectTo`: one redirect, same origin, to exactly the
+  path the caller named (a page folder's `README.md`); never widen it. `getText` decides by status before body (a
+  received 404 stays final even when its body fails), and with `auth: false` never reads the token.
+  Every request is classified by status before its body, and the redirect is pinned to the first request's
+  origin (never a re-read config). Request paths, folders and `cwd` reach messages and logs only through
+  `redactTokenShapes`. `mcpCheck` must never call a `/mcp` 2xx acceptance on its own: `/mcp`'s scope filter passes
+  non-live tokens through, so liveness comes from `GET /api/v1/tokens` first, both on one token read in one
+  `sequence`. A clone read calls `GatewayGit.requireOwnGitDir` (no links under `.git` that a read uses, no
+  alternates) before touching config or objects.
+  `core.gateway.mcpHeaders` is the MCP header helper's core: offline, uncached (the store read on every call),
+  gateway origin only; the consumer prints its result and nothing else. `core.gateway.kb.readPage` never falls back
+  to a clone on a 404 or on a knowledge base the listing does not show (hidden is missing), and reads a clone only
+  through git's objects at its head (`GatewayGit.readFileAtHead`: no working-tree path, symbolic links and
+  submodules refused). Errors are `Err.Gateway*`; a git layer maps statuses
   with `gatewayErrorFor` rather than its own table.
 - **`core.gateway.git` (`GatewayGit`) is pure-JS git (isomorphic-git, exact-pinned) and keeps four
   rules.** It runs only on gateway-supplied `gitUrl`s, with the bearer from `authHeadersFor(url)` on

@@ -64,7 +64,21 @@ export namespace Gateway {
      * @lastreviewed null
      */
     export const IDEMPOTENCY_KEY = "Idempotency-Key";
+
+    /**
+     * Response header of a knowledge-base page route (`/support/docs/…md`, `/console/docs/…md`) naming the
+     * commit the page was read at.
+     * @lastreviewed null
+     */
+    export const KNOWLEDGE_BASE_COMMIT = "X-Knowledge-Base-Commit";
   }
+
+  /**
+   * The global knowledge base whose pages the gateway serves to anyone, signed out, under
+   * {@link Paths.PUBLIC_PAGES} (Docs). Other public knowledge bases have no page route yet.
+   * @lastreviewed null
+   */
+  export const PUBLIC_PAGES_KB = "docs";
 
   /**
    * REST paths, relative to the gateway origin.
@@ -76,6 +90,21 @@ export namespace Gateway {
     export const REGISTRY_TOMBSTONES = "/api/v1/registry/tombstones";
     export const GIT = "/api/v1/git";
     export const TOKENS = "/api/v1/tokens";
+    /**
+     * The gateway's MCP endpoint (streamable HTTP), which takes the same `b6pt_` token with the `mcp` scope.
+     * @lastreviewed null
+     */
+    export const MCP = "/mcp";
+    /**
+     * Docs' pages as markdown, signed out: `/support/docs/<page>.md` ({@link PUBLIC_PAGES_KB}).
+     * @lastreviewed null
+     */
+    export const PUBLIC_PAGES = "/support/docs";
+    /**
+     * An internal knowledge base's pages as markdown, with a `kb:read` token: `/console/docs/<name>/<page>.md`.
+     * @lastreviewed null
+     */
+    export const INTERNAL_PAGES = "/console/docs";
   }
 
   /**

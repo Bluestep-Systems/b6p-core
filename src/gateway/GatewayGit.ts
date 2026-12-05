@@ -282,6 +282,18 @@ function conflictPathsOf(error: unknown): string[] {
 }
 
 /**
+ * What {@link GatewayGit.readFileAtHead} found at a path in the clone's head commit:
+ * - `file`: a regular file, with its bytes exactly as git holds them;
+ * - `link`: a symbolic link or a submodule, at the path or on the way to it; never read;
+ * - `missing`: nothing there, or a folder where a file was asked for (`folder` says which).
+ * @lastreviewed null
+ */
+export type GatewayHeadFile =
+  | { kind: "file"; head: string; path: string; bytes: Uint8Array }
+  | { kind: "link"; head: string }
+  | { kind: "missing"; head: string; folder: boolean };
+
+/**
  * Git over the gateway's smart HTTP endpoints, in pure JS (isomorphic-git; no git install needed).
  * It works only with the gateway-supplied `gitUrl` from the listings, never one it builds.
  *
@@ -587,6 +599,127 @@ export class GatewayGit {
         throw new Err.GatewayWorkingCopyError(`${dir} does not hold a usable git repository.`, "not-a-clone");
       }
     });
+  }
+
+  /**
+   * Refuse, with nothing read, a clone whose git data could lead a read outside its own `.git` folder: `.git`
+   * itself, `HEAD`, `config`, `packed-refs` or `shallow` that is a link or not a plain file/folder, an
+   * `objects/info/alternates` file (other object stores), or a symbolic link (a junction on Windows) anywhere
+   * under `.git/objects` or `.git/refs`. Local only.
+   *
+   * @throws {Err.GatewayWorkingCopyError} `not-a-clone`, saying which part was refused (the folder not quoted
+   *   beyond `dir`)
+   * @lastreviewed null
+   */
+  requireOwnGitDir(dir: string): void {
+    const gitDir = path.join(dir, ".git");
+    const refuse = (what: string): never => {
+      throw new Err.GatewayWorkingCopyError(`${dir} ${what}, so it is not read.`, "not-a-clone");
+    };
+    const kind = (target: string): "dir" | "file" | "link" | "other" | "missing" => {
+      let stat: nodeFs.Stats;
+      try {
+        stat = nodeFs.lstatSync(target);
+      } catch {
+        return "missing";
+      }
+      return stat.isSymbolicLink() ? "link" : stat.isDirectory() ? "dir" : stat.isFile() ? "file" : "other";
+    };
+    const top = kind(gitDir);
+    if (top === "missing") {
+      refuse("is not a git clone");
+    }
+    if (top !== "dir") {
+      refuse("has a .git that is not a folder of its own (a link or a gitdir file)");
+    }
+    for (const name of ["HEAD", "config", "packed-refs", "shallow"]) {
+      const found = kind(path.join(gitDir, name));
+      if (found !== "missing" && found !== "file") {
+        refuse(`has a .git/${name} that is not a plain file`);
+      }
+    }
+    if (kind(path.join(gitDir, "objects", "info", "alternates")) !== "missing") {
+      refuse("borrows objects from another repository (objects/info/alternates)");
+    }
+    const walk = (folder: string, label: string): void => {
+      for (const entry of nodeFs.readdirSync(folder, { withFileTypes: true })) {
+        const child = path.join(folder, entry.name);
+        const found = kind(child);
+        if (found === "dir") {
+          walk(child, `${label}/${entry.name}`);
+        } else if (found !== "file") {
+          refuse(`has a link or special file at .git/${label}/${entry.name}`);
+        }
+      }
+    };
+    for (const name of ["objects", "refs"]) {
+      const found = kind(path.join(gitDir, name));
+      if (found === "missing" && name === "refs") {
+        continue;
+      }
+      if (found !== "dir") {
+        refuse(`has a .git/${name} that is not a folder of its own`);
+      }
+      walk(path.join(gitDir, name), name);
+    }
+  }
+
+  /**
+   * Read one file of the clone in `dir` at its head commit, from git's objects rather than the working tree:
+   * local edits are not seen, and nothing on disk outside the repository can be reached. `filepath` is a
+   * `/`-separated path in the repository, matched exactly segment by segment (with `anyCaseName`, the last
+   * segment matches in any letter case when no exact match exists). A symbolic link or a submodule, at the
+   * path or on the way to it, is `link` and never followed. Local only: nothing is fetched.
+   *
+   * @throws {Err.GatewayWorkingCopyError} `not-a-clone` when `dir` has no `.git` folder of its own (a missing
+   *   one, a link, or a gitdir file), no head commit, or objects git cannot read
+   * @lastreviewed null
+   */
+  async readFileAtHead(
+    dir: string,
+    filepath: string,
+    options: { anyCaseName?: boolean } = {}
+  ): Promise<GatewayHeadFile> {
+    this.requireOwnGitDir(dir);
+    try {
+      const head = await git.resolveRef({ fs: nodeFs, dir, ref: "HEAD" });
+      const segments = filepath.split("/");
+      let treeOid = head;
+      for (let i = 0; i < segments.length; i++) {
+        const { tree } = await git.readTree({ fs: nodeFs, dir, oid: treeOid });
+        const last = i === segments.length - 1;
+        const want = segments[i];
+        const entry =
+          tree.find((candidate) => candidate.path === want) ??
+          (last && options.anyCaseName
+            ? tree.find((candidate) => candidate.path.toLowerCase() === want.toLowerCase())
+            : undefined);
+        if (entry === undefined) {
+          return { kind: "missing", head, folder: false };
+        }
+        if (entry.mode === "120000" || entry.type === "commit") {
+          return { kind: "link", head };
+        }
+        if (!last) {
+          if (entry.type !== "tree") {
+            return { kind: "missing", head, folder: false };
+          }
+          treeOid = entry.oid;
+          continue;
+        }
+        if (entry.type !== "blob") {
+          return { kind: "missing", head, folder: entry.type === "tree" };
+        }
+        const { blob } = await git.readBlob({ fs: nodeFs, dir, oid: entry.oid });
+        return { kind: "file", head, path: [...segments.slice(0, -1), entry.path].join("/"), bytes: blob };
+      }
+      return { kind: "missing", head, folder: false };
+    } catch (error) {
+      if (error instanceof Err.GatewayError) {
+        throw error;
+      }
+      throw new Err.GatewayWorkingCopyError(`${dir} does not hold a usable git repository.`, "not-a-clone");
+    }
   }
 
   /**

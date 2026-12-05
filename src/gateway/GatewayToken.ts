@@ -38,3 +38,13 @@ export function redactToken(text: string, token: string | undefined): string {
   }
   return text.split(token).join(`${Gateway.TOKEN_PREFIX}…`);
 }
+
+/**
+ * {@link redactToken}, then every token-shaped run (`b6pt_` in any letter case and what follows it up to a path,
+ * query or quoting delimiter) replaced too. For text built from caller input (a request path, a folder) that may
+ * hold a pasted secret other than the stored token.
+ * @lastreviewed null
+ */
+export function redactTokenShapes(text: string, token?: string): string {
+  return redactToken(text, token).replace(/b6pt_[^\s"'<>/\\?#&;,]*/gi, `${Gateway.TOKEN_PREFIX}…`);
+}

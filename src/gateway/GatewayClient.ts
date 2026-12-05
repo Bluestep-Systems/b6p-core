@@ -5,7 +5,7 @@ import { MimeTypes } from "../constants/MimeTypes";
 import { Err } from "../Err";
 import type { GatewayErrorBody, JsonValue } from "../types";
 import type { GatewayContext } from "./GatewayContext";
-import { gatewayTokenProblem, redactToken } from "./GatewayToken";
+import { gatewayTokenProblem, redactToken, redactTokenShapes } from "./GatewayToken";
 
 /**
  * Hosts allowed to use plain `http:`; everything else must be `https:`, so the bearer token never
@@ -142,6 +142,82 @@ export interface GatewayClientOptions {
    */
   timeoutMs?: number;
 }
+
+/**
+ * Options for {@link GatewayClient.getText}.
+ * @lastreviewed null
+ */
+export interface GatewayTextOptions {
+  /**
+   * Send the stored token. `false` sends no `Authorization` header and never reads the token store, so a
+   * signed-out read (Docs' pages) works with no token and can never carry one.
+   * @lastreviewed null
+   */
+  auth: boolean;
+  /**
+   * The one path a redirect may lead to: on the gateway's origin, exactly this path, no query. Any other
+   * redirect, and a second one, is refused (`redirect-refused`) and not followed. Left out, every
+   * redirect is refused.
+   * @lastreviewed null
+   */
+  redirectTo?: string;
+}
+
+/**
+ * A text answer from {@link GatewayClient.getText}.
+ * @lastreviewed null
+ */
+export interface GatewayTextResponse {
+  /**
+   * The HTTP status (a 2xx; anything else is thrown).
+   * @lastreviewed null
+   */
+  status: number;
+  /**
+   * The body, decoded as UTF-8.
+   * @lastreviewed null
+   */
+  text: string;
+  /**
+   * The path that answered: the one asked for, or {@link GatewayTextOptions.redirectTo} after its redirect.
+   * @lastreviewed null
+   */
+  path: string;
+  /**
+   * The `X-Knowledge-Base-Commit` header when it is a hexadecimal commit id, else `null`.
+   * @lastreviewed null
+   */
+  commit: string | null;
+}
+
+/**
+ * What {@link GatewayClient.mcpProbe} learned: the status `/mcp` answered, and the typed refusal when it was a
+ * 401 or 403 (the gateway's token filter), else `null` (the token got past the filter).
+ * @lastreviewed null
+ */
+export interface GatewayMcpProbe {
+  status: number;
+  refusal: Err.GatewayError | null;
+}
+
+/**
+ * One raw exchange of {@link GatewayClient}'s text requests: the response, its body (`null` when the body
+ * failed to arrive), and what was asked, for messages.
+ * @lastreviewed null
+ */
+interface RawExchange {
+  response: Response;
+  text: string | null;
+  url: URL;
+  what: string;
+  token: string | undefined;
+}
+
+/**
+ * A commit id as the knowledge-base page routes send it.
+ * @lastreviewed null
+ */
+const COMMIT_ID = /^[0-9a-f]{7,64}$/;
 
 /**
  * Validate a configured gateway URL and reduce it to its origin. Throws
@@ -488,6 +564,104 @@ export class GatewayClient {
     return result;
   }
 
+  /**
+   * The `Authorization` header an MCP client sends to the gateway's `/mcp`, from the stored token: what a
+   * header helper (Claude Code's `headersHelper`, Codex's `http_headers_helper`) prints. Offline: it reads the
+   * token store on every call and caches nothing, so a token replaced by a rotation is the one returned
+   * next time, and it never sends a request.
+   *
+   * @param options.url the URL the MCP client is connecting to, when it says (Claude Code passes it to the
+   *   helper as `CLAUDE_CODE_MCP_SERVER_URL`). It must be on the gateway's origin, so a configuration naming
+   *   the helper for another server cannot obtain the token for it.
+   * @throws {Err.GatewayConfigError} `url` is not a URL or not on the gateway's origin (the message quotes
+   *   neither), or the configured gateway URL is unusable
+   * @throws {Err.GatewayAuthError} `token-missing` (signed out) or `token-malformed`
+   * @lastreviewed null
+   */
+  async mcpHeaders(options: { url?: string } = {}): Promise<{ Authorization: string }> {
+    const origin = await this.origin();
+    if (options.url !== undefined) {
+      let target: URL;
+      try {
+        target = new URL(options.url);
+      } catch {
+        throw new Err.GatewayConfigError("The MCP server URL is not a URL; no token is given for it.");
+      }
+      if (target.origin !== origin || target.username || target.password) {
+        throw new Err.GatewayConfigError(
+          "The MCP server URL is not on the gateway's origin; b6p's token is given only for the gateway."
+        );
+      }
+    }
+    const token = await this.requireToken();
+    return { Authorization: `${AuthTypes.BEARER_PREFIX}${token}` };
+  }
+
+  /**
+   * Send one JSON-RPC `ping` to the gateway's `/mcp` with `seq`'s token, inside a {@link sequence} unit the caller
+   * holds (it is not queued itself; calling it outside one breaks the queue's promise). The answer says only
+   * whether the `mcp` scope filter refused: that filter passes a token that is not live through, so a 2xx does
+   * NOT show the token is valid. {@link GatewayService.mcpCheck} establishes that first.
+   *
+   * @returns the 2xx status, or the typed 401/403 refusal
+   * @throws {Err.GatewayError} any other answer, typed by its status (502/503/504 `GatewayUnavailableError`, a
+   *   redirect `redirect-refused`, 404, 429 and the rest as {@link gatewayErrorFor} maps them): not established
+   * @lastreviewed null
+   */
+  async mcpProbe(seq: GatewaySequence): Promise<GatewayMcpProbe> {
+    const exchange = await this.sendRaw(
+      await this.origin(),
+      Http.Methods.POST,
+      Gateway.Paths.MCP,
+      seq.token,
+      `${MimeTypes.APPLICATION_JSON}, text/event-stream`,
+      JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" })
+    );
+    const { response, what, token } = exchange;
+    this.refuseRedirect(response, what);
+    const status = response.status;
+    if (status === 401 || status === 403) {
+      return { status, refusal: gatewayErrorFor(status, exchange.text ?? "", what, token) };
+    }
+    if (status < 200 || status >= 300) {
+      throw gatewayErrorFor(status, exchange.text ?? "", what, token);
+    }
+    return { status, refusal: null };
+  }
+
+  /**
+   * `GET` a text resource, such as a knowledge-base page (`/support/docs/<page>.md`). The same rules as
+   * {@link request} (gateway origin only, queued, timeout, the token never in a message), plus:
+   * - with `auth: false` no token is read or sent;
+   * - the status decides: a 404 (or any refusal) is thrown as what it is even when its body then fails to
+   *   arrive; only a 2xx whose body breaks off is {@link Err.GatewayUnavailableError};
+   * - a redirect is followed only to {@link GatewayTextOptions.redirectTo}, once, on the same origin; the
+   *   token is never sent anywhere else;
+   * - an HTML answer is refused (`not-text`): the address reached a web page, not the file.
+   *
+   * @throws {Err.GatewayError} a subclass naming what went wrong (404 is {@link Err.GatewayNotFoundError})
+   * @lastreviewed null
+   */
+  getText(path: string, options: GatewayTextOptions): Promise<GatewayTextResponse> {
+    return this.sequence(async (seq) => {
+      const readToken = options.auth ? seq.token : null;
+      // One origin for the whole call: the redirect is checked against, and sent to, the origin the first
+      // request went to, never a configuration read again in between.
+      const origin = await this.origin();
+      const first = await this.sendRaw(origin, Http.Methods.GET, path, readToken, TEXT_ACCEPT);
+      if (isRedirect(first.response)) {
+        const target = options.redirectTo;
+        if (target === undefined || !this.redirectsTo(first, target, origin)) {
+          this.refuseRedirect(first.response, first.what);
+        }
+        const second = await this.sendRaw(origin, Http.Methods.GET, target as string, readToken, TEXT_ACCEPT);
+        this.refuseRedirect(second.response, second.what);
+        return textAnswer(second, target as string);
+      }
+      return textAnswer(first, path);
+    });
+  }
+
   private async requireToken(): Promise<string> {
     const token = await this.ctx.gatewayToken.token();
     if (token === undefined || token.length === 0) {
@@ -500,33 +674,115 @@ export class GatewayClient {
     return token;
   }
 
+  // The URL for `path` on the gateway's origin, refused when it is not an absolute path or resolves off it.
+  private async urlFor(path: string): Promise<URL> {
+    return urlOn(await this.origin(), path);
+  }
+
+  // Whether a redirect answer leads exactly to `target` on `origin` (the first request's), with no query.
+  private redirectsTo(exchange: RawExchange, target: string, origin: string): boolean {
+    const location = exchange.response.headers.get("Location");
+    if (location === null) {
+      return false;
+    }
+    let to: URL;
+    let want: URL;
+    try {
+      to = new URL(location, exchange.url);
+      want = urlOn(origin, target);
+    } catch {
+      return false;
+    }
+    return (
+      to.origin === origin &&
+      want.origin === origin &&
+      !to.username &&
+      !to.password &&
+      to.search === "" &&
+      samePathname(to.pathname, want.pathname)
+    );
+  }
+
+  // Throw `redirect-refused` for a redirect answer; anything else passes.
+  private refuseRedirect(response: Response, what: string): void {
+    if (isRedirect(response)) {
+      // Location is not quoted: it is server-supplied and names a place the token was not sent.
+      throw new Err.GatewayUnexpectedResponseError(
+        `${what}: the gateway answered with a redirect (${response.status}), which was not followed.`,
+        response.status,
+        "redirect-refused"
+      );
+    }
+  }
+
+  // One request, its status and its body (null when the body failed to arrive after the status did). Never
+  // follows a redirect; reads no configuration of any kind; sends the token only when `readToken` is given.
+  private async sendRaw(
+    origin: string,
+    method: string,
+    path: string,
+    readToken: (() => Promise<string>) | null,
+    accept: string,
+    body?: string
+  ): Promise<RawExchange> {
+    const url = urlOn(origin, path);
+    const token = readToken === null ? undefined : await readToken();
+    // The path may carry caller input, a pasted secret included: never logged or quoted raw.
+    const what = redactTokenShapes(`${method} ${url.pathname}`, token);
+    const headers: Record<string, string> = { [Http.Headers.ACCEPT]: accept };
+    if (token !== undefined) {
+      headers[Http.Headers.AUTHORIZATION] = `${AuthTypes.BEARER_PREFIX}${token}`;
+    }
+    const init: RequestInit = { method, headers, redirect: "manual" };
+    if (body !== undefined) {
+      headers[Http.Headers.CONTENT_TYPE] = MimeTypes.APPLICATION_JSON;
+      init.body = body;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    timer.unref?.();
+    init.signal = controller.signal;
+    try {
+      let response: Response;
+      try {
+        response = await this.ctx.fetchFn(url, init);
+      } catch (error) {
+        const why = controller.signal.aborted
+          ? `no answer within ${this.timeoutMs} ms`
+          : `the request failed (${redactToken(error instanceof Error ? error.message : String(error), token)})`;
+        throw new Err.GatewayUnavailableError(`${what}: the gateway could not be reached: ${why}.`, null, null);
+      }
+      this.ctx.logger.debug(`gateway ${what} -> ${response.status}`);
+      let text: string | null;
+      try {
+        text = await response.text();
+      } catch {
+        // The status has arrived and stands; only the body is missing.
+        text = null;
+      }
+      return { response, text, url, what, token };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async send(
     method: string,
     path: string,
     options: GatewayRequestOptions,
     readToken: () => Promise<string>
   ): Promise<GatewayResponse> {
-    const origin = await this.origin();
-    // Neither message quotes the path: it may carry caller or server input.
-    if (!path.startsWith("/") || path.startsWith("//")) {
-      throw new Err.GatewayConfigError("A gateway request path is not an absolute path.");
-    }
-    const url = new URL(path, origin);
-    // URL parsing reads `\` as `/` and drops tabs and newlines, so a path like `/\host/x` resolves to
-    // another host. Checked on the built URL, before any header exists, as in authHeadersFor.
-    if (url.origin !== origin) {
-      throw new Err.GatewayConfigError("A gateway request path resolves off the gateway's origin; no request is sent.");
-    }
+    const url = await this.urlFor(path);
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) {
         url.searchParams.set(key, value);
       }
     }
-    const what = `${method} ${url.pathname}${url.search}`;
     if (options.headers) {
       checkExtraHeaders(options.headers);
     }
     const token = await readToken();
+    const what = redactTokenShapes(`${method} ${url.pathname}${url.search}`, token);
 
     // The caller's headers go first, so the client's own (already refused above) could never be overridden.
     const headers: Record<string, string> = {
@@ -547,16 +803,30 @@ export class GatewayClient {
     timer.unref?.();
     init.signal = controller.signal;
 
-    let response: Response;
-    let text: string;
-    try {
-      response = await this.ctx.fetchFn(url, init);
-      text = await response.text();
-    } catch (error) {
-      const why = controller.signal.aborted
+    const failure = (error: unknown): string =>
+      controller.signal.aborted
         ? `no answer within ${this.timeoutMs} ms`
         : `the request failed (${redactToken(error instanceof Error ? error.message : String(error), token)})`;
-      throw new Err.GatewayUnavailableError(`${what}: the gateway could not be reached: ${why}.`, null, null);
+    let response: Response;
+    // The status decides before the body: a refusal whose body then breaks off is still that refusal.
+    let text: string | null;
+    let bodyFailure = "";
+    try {
+      try {
+        response = await this.ctx.fetchFn(url, init);
+      } catch (error) {
+        throw new Err.GatewayUnavailableError(
+          `${what}: the gateway could not be reached: ${failure(error)}.`,
+          null,
+          null
+        );
+      }
+      try {
+        text = await response.text();
+      } catch (error) {
+        text = null;
+        bodyFailure = failure(error);
+      }
     } finally {
       clearTimeout(timer);
     }
@@ -571,7 +841,10 @@ export class GatewayClient {
       );
     }
     if (!response.ok) {
-      throw gatewayErrorFor(response.status, text, what, token);
+      throw gatewayErrorFor(response.status, text ?? "", what, token);
+    }
+    if (text === null) {
+      throw new Err.GatewayUnavailableError(`${what}: the gateway could not be reached: ${bodyFailure}.`, null, null);
     }
     const etag = response.headers.get("ETag");
     if (text.length === 0) {
@@ -587,4 +860,86 @@ export class GatewayClient {
       );
     }
   }
+}
+
+/**
+ * What a text request accepts: a knowledge base's page routes answer `text/plain`.
+ * @lastreviewed null
+ */
+const TEXT_ACCEPT = `${MimeTypes.TEXT_PLAIN}, text/markdown`;
+
+/**
+ * Whether `response` is a redirect (manual redirect mode hands it over unfollowed).
+ * @lastreviewed null
+ */
+function isRedirect(response: Response): boolean {
+  return response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400);
+}
+
+/**
+ * Two URL paths compared by what they name: each percent-decoded where it can be, so `%20` and a space,
+ * or `(` and `%28`, agree.
+ * @lastreviewed null
+ */
+function samePathname(a: string, b: string): boolean {
+  const decode = (value: string): string => {
+    try {
+      return decodeURIComponent(value);
+    } catch {
+      return value;
+    }
+  };
+  return decode(a) === decode(b);
+}
+
+/**
+ * The {@link GatewayTextResponse} of a non-redirect exchange, or the error it amounts to. The status decides
+ * first: a refusal stays what it is even when its body never arrived.
+ * @lastreviewed null
+ */
+function textAnswer(exchange: RawExchange, path: string): GatewayTextResponse {
+  const { response, text, what, token } = exchange;
+  if (!response.ok) {
+    throw gatewayErrorFor(response.status, text ?? "", what, token);
+  }
+  if (text === null) {
+    throw new Err.GatewayUnavailableError(
+      `${what}: the gateway answered ${response.status} but the body did not arrive.`,
+      response.status,
+      null
+    );
+  }
+  const type = (response.headers.get(Http.Headers.CONTENT_TYPE) ?? "").toLowerCase();
+  if (type.includes("text/html")) {
+    throw new Err.GatewayUnexpectedResponseError(
+      `${what}: the gateway answered ${response.status} with a web page, not the file asked for.`,
+      response.status,
+      "not-text"
+    );
+  }
+  const commit = response.headers.get(Gateway.Headers.KNOWLEDGE_BASE_COMMIT);
+  return {
+    status: response.status,
+    text,
+    path,
+    commit: commit !== null && COMMIT_ID.test(commit) ? commit : null,
+  };
+}
+
+/**
+ * The URL for `path` on `origin`, refused when `path` is not an absolute path or resolves off `origin`. Neither
+ * message quotes the path: it may carry caller or server input.
+ * @lastreviewed null
+ */
+function urlOn(origin: string, path: string): URL {
+  if (!path.startsWith("/") || path.startsWith("//")) {
+    throw new Err.GatewayConfigError("A gateway request path is not an absolute path.");
+  }
+  const url = new URL(path, origin);
+  // URL parsing reads `\\` as `/` and drops tabs and newlines, so a path like `/\\host/x` resolves to
+  // another host. Checked on the built URL, before any header exists, as in authHeadersFor.
+  if (url.origin !== origin) {
+    throw new Err.GatewayConfigError("A gateway request path resolves off the gateway's origin; no request is sent.");
+  }
+  return url;
 }

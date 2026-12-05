@@ -217,7 +217,43 @@ input) is the consumer's to explain.
 with the same `b6pt_` access token `BearerAuthProvider` already stores: it reads the stored token on
 every request (never prompting) and sends it as `Authorization: Bearer <token>`. There is no session
 or login on this origin. REST requests through the client run one at a time; redirects are never
-followed, and a request path that resolves off the gateway's origin is refused before sending.
+followed (the one exception is `getText`'s folder redirect, below), and a request path that resolves off the
+gateway's origin is refused before sending.
+
+`client.getText(path, { auth, redirectTo })` reads a text resource such as a knowledge-base page. With
+`auth: false` it neither reads nor sends the token. The status decides: a received 404 (or any refusal) is
+thrown as what it is even if its body then breaks off; only a 2xx whose body breaks off is
+`GatewayUnavailableError`. A redirect is followed once, only to `redirectTo` on the same origin; any other is
+`redirect-refused`. The redirect is checked against, and sent to, the origin of the first request, never a
+configuration read again. An HTML answer is `GatewayUnexpectedResponseError` (`not-text`). Requests go through
+the injected `fetchFn`, which reads no configuration files. Every request (JSON ones too) is classified by
+status before its body: a 4xx whose body breaks off is still that 4xx. A request path is logged and quoted
+only with anything token-shaped (`b6pt_…`, any case) replaced.
+
+#### MCP header helper
+
+An MCP client (Claude Code's `headersHelper`, Codex's `http_headers_helper`) can get the gateway's
+`Authorization` header from b6p instead of an environment variable:
+
+```typescript
+const headers = await core.gateway.mcpHeaders({ url: process.env.CLAUDE_CODE_MCP_SERVER_URL }); // { Authorization: "Bearer b6pt_…" }
+const check = await core.gateway.mcpCheck(); // { accepted, problem, scope, status, token: { alias, scopes, expiresAt, refreshable } | null }
+```
+
+- `mcpHeaders` is offline and caches nothing: it reads the stored token on every call, so a rotated
+  (refreshed) token is picked up at the MCP client's next connect or its retry after a 401. `url`, when
+  given, must be on the gateway's origin (`GatewayConfigError` otherwise, the URL not quoted), so a
+  configuration naming the helper for another server cannot obtain the token. Signed out is
+  `GatewayAuthError` `token-missing`; a stored value that is not a `b6pt_` token is `token-malformed`.
+  The consumer prints the header and nothing else; it never goes in a message or log line.
+- `mcpCheck` says whether `/mcp` takes the token, and why not: `token-missing`, `token-malformed`,
+  `token-invalid` (expired or revoked; the gateway does not say which), `scope-missing` (`scope`, usually
+  `mcp`) or `not-permitted`. `/mcp`'s scope filter passes a token that is not live through, so a `ping` alone
+  proves nothing: liveness comes first from `GET /api/v1/tokens` (401 is `token-invalid`; a 403 for want of
+  `tokens:self` still shows the token is live), then one JSON-RPC `ping` checks the `mcp` scope; only a 2xx is
+  acceptance. Both run as one queue entry on one token read. When the token holds `tokens:self`, `token` is its
+  own row, so a consumer can warn before `expiresAt` and say whether a rotation can renew it (`refreshable`).
+  A verdict that cannot be established (404, 429, 5xx, network, a redirect, from either request) is thrown.
 
 ```typescript
 await core.setConfig("gatewayUrl", "https://gateway.bluestep.net"); // the default; https only, except loopback
@@ -250,6 +286,7 @@ Failures are typed, all extending `Err.GatewayError` (`status`, `code`):
 | `GatewayKnowledgeBaseError` (`reason`, `ref`, `candidates`)           | a knowledge base address is `bad-ref`, `not-found`, `ambiguous`, `unsafe-name`, `wrong-branch` (a pull or push from a clone that is detached, off the live branch, or not tracking it; fields `branch`, `liveBranch`, `upstream`), or a clone is `not-a-kb`     |
 | `GatewayPreconditionFailedError` / `GatewayPreconditionRequiredError` | a knowledge-base change whose `If-Match` is stale (`412`) or missing (`428`)                                                                                                                                                                                    |
 | `GatewayAccessRefusedError`                                           | `400` on a create or change that named `access` (a `GatewayInvalidRequestError`)                                                                                                                                                                                |
+| `GatewayKbPageError` (`reason`, `gatewayReason`, `source`)          | a page read failed: `bad-page`, `not-found` (`source` `gateway` or `clone`), `no-clone`, `no-fallback`, `not-a-clone`, `clone-mismatch`, `clone-refused` |
 | `GatewayKnowledgeBasePushNotPermittedError` (`ref`)                   | a push to a KB whose listing says `canPush: false` (a `GatewayNotPermittedError`)                                                                                                                                                                               |
 | `GatewayInvalidArgumentError`                                         | refused before sending: an empty alias or scope list, an expiry that is not a date, a pasted `b6pt_` secret where an id or alias belongs (token operations), or a relative path with no absolute `cwd` to resolve it against (core never reads `process.cwd()`) |
 | `GatewayWorkingCopyError` (`reason`)                                  | the local folder cannot be used: `not-empty`, `not-a-clone`, `detached`, `no-upstream`, `diverged`, `ref-not-found`, `unsafe-target` (git layer), `wrong-repository` (knowledge-base pull)                                                                      |
@@ -460,9 +497,44 @@ const pushed = await core.gateway.kb.push(pulled.dir); // { pushed, commit, ref 
   An existing clone that is not on the KB's live branch, does not track it, or is detached is refused before any fetch with `GatewayKnowledgeBaseError` (`wrong-branch`, `branch`, `liveBranch`). A clone of a different repository is `GatewayWorkingCopyError` (`wrong-repository`); incoming commits
   that touch locally changed files are `GatewayDirtyWorkingTreeError` (`paths`). It never prompts and
   has no way to discard local changes.
+- `readPage(ref, page, { clone, cwd, fallback })` reads one page (below).
 - `push` finds the KB from the clone's remote in a fresh listing and refuses a KB with
   `canPush: false` before sending anything, with `GatewayKnowledgeBasePushNotPermittedError` (`ref`).
   A clone not on the KB's live branch, not tracking it, or detached is refused the same way with `GatewayKnowledgeBaseError` (`wrong-branch`, `branch`, `liveBranch`). A gateway branch that moved on is `GatewayConflictError`.
+
+**Reading a page** (`readPage`). The gateway serves pages as markdown at two kinds of address; core picks it:
+
+| Knowledge base | Read from | Token |
+| --- | --- | --- |
+| `docs` | `GET /support/docs/<page>.md` | none: not read, not sent |
+| `fleet-supers` or `supers` access (from the listing) | `GET /console/docs/<name>/<page>.md` | the stored token (`kb:read`) |
+| any other (public, private, tenant) | no page route: the clone only (`no-route`) | — |
+
+```typescript
+const page = await core.gateway.kb.readPage("fleet", "Deployment", { clone: "/home/me/.bluestep/fleet" });
+// { ref, page: "Deployment/README.md", source: "gateway" | "clone", commit, text, clone, fallbackReason }
+```
+
+- The page: `""` is the top `README.md`; `<folder>/` is that folder's README; `<page>.md` as given; `<page>` is
+  `<page>.md`, or `<page>/README.md` when it is a folder (through the gateway's one same-origin `308`, or the
+  same rule in the clone). Each segment is percent-encoded. An access token, an absolute or drive path, a
+  backslash, a control or invisible character, or an empty, `.` or `..` segment is `GatewayKbPageError`
+  `bad-page` before anything is sent.
+- The clone is read when the gateway cannot answer: `fallbackReason` `no-token`, `refused` (401/403),
+  `unavailable` (network, timeout, 5xx, a broken body), `unexpected` (another redirect, an HTML page, another
+  status) or `no-route`. **Never on a 404**, nor for a knowledge base the listing does not show: those are
+  `not-found` (hidden is missing). Without `clone` the error is `no-clone`; with `fallback: false`, `no-fallback`;
+  both carry `gatewayReason`.
+- The clone must be a clone of that knowledge base: its `origin` is the listing's `gitUrl` or, with no listing,
+  the gateway's address for it (`clone-mismatch` otherwise; `not-a-clone` for a folder without a `.git` folder of
+  its own). The page is read at the clone's head commit through git's objects (`commit` is the head): local edits
+  are not seen, nothing is fetched, no path can leave the repository, and a symbolic link or submodule is
+  `clone-refused`, never followed. Before anything is read, the clone's git data must be its own: a link (or a
+  Windows junction) for `.git`, `HEAD`, `config`, `packed-refs` or anywhere under `.git/objects` or `.git/refs`,
+  or an `objects/info/alternates` file, is `not-a-clone`.
+- The ref's name must follow the gateway's rule (lower-case letters, digits and `-`, any letter case typed) and a
+  tenant must be `U<digits>`, before any URL is built (`GatewayKnowledgeBaseError` `bad-ref`).
+- A folder or `cwd` is quoted in messages only with anything token-shaped replaced.
 
 **Managing global knowledge bases** (scopes: `create` and `update` need `kb:manage`; `detail` and `read` need `kb:read`, as the gateway's content read does for a private knowledge base). Nothing here prompts:
 the consumer confirms, and words the confirmation from the `kb` that `read` returns (its `name`, `access`).
