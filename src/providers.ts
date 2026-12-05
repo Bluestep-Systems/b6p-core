@@ -268,6 +268,16 @@ export interface B6PProviders {
   /** Optional debug-mode flag callback. Defaults to `() => false` if not provided. */
   isDebugMode?: () => boolean;
   /**
+   * `true` for a session that must write nothing of its own: core then uses a logger and a progress provider that
+   * output nothing (progress still runs every task, in order) in place of `logger` and `progress`, for itself and
+   * everything it builds (the default auth provider, caches, subsystems). For a caller whose output is consumed by
+   * a program and whose stderr must carry only its own fixed lines, such as an MCP client's header helper
+   * (`gateway.mcpHeaders`): a warning about a malformed cache entry or stored credential then never reaches it.
+   * `prompt` is unchanged. Default `false`.
+   * @lastreviewed null
+   */
+  silent?: boolean;
+  /**
    * Optional authentication scheme. Defaults to `BearerAuthProvider` (this file
    * deliberately imports nothing from `auth/`, so that is a plain reference, not a
    * `{@link}`), built over the `persistence`, `prompt` and `logger` supplied above.

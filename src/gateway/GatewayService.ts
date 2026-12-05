@@ -6,6 +6,8 @@ import { GatewayMarketplace } from "./GatewayMarketplace";
 import type { GatewayContext } from "./GatewayContext";
 import { GatewayTokenService, listVia } from "./GatewayTokenService";
 import { Err } from "../Err";
+import { Gateway } from "../constants/Gateway";
+import { Http } from "../constants/Http";
 
 /**
  * Why the gateway's `/mcp` would not take the stored token ({@link GatewayService.mcpCheck}):
@@ -73,6 +75,15 @@ export interface GatewayMcpCheck {
    * @lastreviewed null
    */
   token: GatewayMcpTokenInfo | null;
+  /**
+   * Whether the same token holds the scopes BlueStep's tools need, `null` where it could not be told (the token
+   * is missing, malformed or not live; `/mcp` refused it for another reason):
+   * - `mcp`: `/mcp` took it (`true`) or refused it for the `mcp` scope (`false`);
+   * - `kb:read`: from the token's own row when it may be read, else from a knowledge-base listing (refused for its
+   *   scope = `false`).
+   * @lastreviewed null
+   */
+  scopes: { mcp: boolean | null; "kb:read": boolean | null };
 }
 
 /**
@@ -143,20 +154,22 @@ export class GatewayService {
    * `/mcp`'s scope filter passes a token that is not live through (the tool then refuses it), so a `ping` alone
    * proves nothing. Liveness comes from `GET /api/v1/tokens`, whose authenticator checks the token: `401` is
    * `token-invalid`; `200` is live, with the token's own row (expiry, refreshable); a `403` (no `tokens:self`) is
-   * live too, the row unknown. Only then is `/mcp` asked whether it refuses the token's scope. Both requests run as
-   * ONE queue entry with ONE token read, so the verdict and the row describe the same token. The token is in no
-   * message.
+   * live too, the row unknown. Whether it holds `kb:read` comes from that row, or, without one, from `GET
+   * /api/v1/knowledge-bases` (a 403 for the scope = no). Only then is `/mcp` asked whether it refuses the token's
+   * scope. Every request runs as ONE queue entry with ONE token read, so the verdict, the row and the scopes
+   * describe the same token. The token is in no message.
    *
    * @throws {Err.GatewayError} the verdict could not be established: a 404, 429, 5xx, network failure, redirect
-   *   or any other answer from either request (`GatewayUnavailableError` for 502/503/504 and the network)
+   *   or any other answer from any request (`GatewayUnavailableError` for 502/503/504 and the network)
    * @lastreviewed null
    */
   mcpCheck(): Promise<GatewayMcpCheck> {
     const refused = (
       problem: GatewayMcpProblem,
       status: number | null,
-      scope: string | null = null
-    ): GatewayMcpCheck => ({ accepted: false, problem, scope, status, token: null });
+      scope: string | null = null,
+      scopes: GatewayMcpCheck["scopes"] = { mcp: null, "kb:read": null }
+    ): GatewayMcpCheck => ({ accepted: false, problem, scope, status, token: null, scopes });
     return this.client.sequence(async (seq) => {
       try {
         await seq.token();
@@ -181,17 +194,38 @@ export class GatewayService {
           throw error;
         }
       }
+      // kb:read under the same token: the row says, else a listing is asked (the same seq, so the same token).
+      let kbRead: boolean;
+      if (token !== null) {
+        kbRead = token.scopes.includes("kb:read");
+      } else {
+        try {
+          await seq.request(Http.Methods.GET, Gateway.Paths.KNOWLEDGE_BASES);
+          kbRead = true;
+        } catch (error) {
+          if (error instanceof Err.GatewayAuthError) {
+            return refused("token-invalid", error.status);
+          }
+          if (!(error instanceof Err.GatewayScopeError)) {
+            throw error;
+          }
+          kbRead = false;
+        }
+      }
       const { refusal, status } = await this.client.mcpProbe(seq);
       if (refusal instanceof Err.GatewayAuthError) {
         return refused("token-invalid", status);
       }
       if (refusal instanceof Err.GatewayScopeError) {
-        return refused("scope-missing", status, refusal.scope);
+        return refused("scope-missing", status, refusal.scope, {
+          mcp: refusal.scope === null || refusal.scope === "mcp" ? false : null,
+          "kb:read": kbRead,
+        });
       }
       if (refusal !== null) {
-        return refused("not-permitted", status);
+        return refused("not-permitted", status, null, { mcp: null, "kb:read": kbRead });
       }
-      return { accepted: true, problem: null, scope: null, status, token };
+      return { accepted: true, problem: null, scope: null, status, token, scopes: { mcp: true, "kb:read": kbRead } };
     });
   }
 }

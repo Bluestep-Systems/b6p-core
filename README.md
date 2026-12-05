@@ -48,6 +48,12 @@ await core.script.push({ rootPath, snapshot: true, message: "Update script" });
 const audit = await core.script.audit({ filePath, workspacePath });
 ```
 
+`silent: true` in the providers makes a session write nothing of its own: core then uses a logger and a progress
+provider that output nothing (progress still runs every task) for itself and everything it builds, so a warning
+about a malformed cache entry or stored credential never reaches the consumer's stderr. For a consumer whose output
+is read by a program, such as an MCP client's header helper. The caches' background loads never reject: a stored
+entry that does not revive leaves its map empty, and a startup warning quoting an error has token shapes replaced.
+
 ### Command surface
 
 `B6PCore` is a composition root, not a flat command bag. It owns the platform-facing singletons —
@@ -237,7 +243,7 @@ An MCP client (Claude Code's `headersHelper`, Codex's `http_headers_helper`) can
 
 ```typescript
 const headers = await core.gateway.mcpHeaders({ url: process.env.CLAUDE_CODE_MCP_SERVER_URL }); // { Authorization: "Bearer b6pt_…" }
-const check = await core.gateway.mcpCheck(); // { accepted, problem, scope, status, token: { alias, scopes, expiresAt, refreshable } | null }
+const check = await core.gateway.mcpCheck(); // { accepted, problem, scope, status, token: { alias, scopes, expiresAt, refreshable } | null, scopes: { mcp, "kb:read" } }
 ```
 
 - `mcpHeaders` is offline and caches nothing: it reads the stored token on every call, so a rotated
@@ -251,7 +257,9 @@ const check = await core.gateway.mcpCheck(); // { accepted, problem, scope, stat
   `mcp`) or `not-permitted`. `/mcp`'s scope filter passes a token that is not live through, so a `ping` alone
   proves nothing: liveness comes first from `GET /api/v1/tokens` (401 is `token-invalid`; a 403 for want of
   `tokens:self` still shows the token is live), then one JSON-RPC `ping` checks the `mcp` scope; only a 2xx is
-  acceptance. Both run as one queue entry on one token read. When the token holds `tokens:self`, `token` is its
+  acceptance. `scopes` says whether the same token holds `mcp` and `kb:read` (`kb:read` from its row, or, without
+  `tokens:self`, from `GET /api/v1/knowledge-bases`, a 403 for the scope being no); `null` where it cannot be told.
+  Every request runs as one queue entry on one token read. When the token holds `tokens:self`, `token` is its
   own row, so a consumer can warn before `expiresAt` and say whether a rotation can renew it (`refreshable`).
   A verdict that cannot be established (404, 429, 5xx, network, a redirect, from either request) is thrown.
 

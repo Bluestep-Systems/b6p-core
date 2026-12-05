@@ -2,7 +2,16 @@ import * as nodeFs from "node:fs";
 import { AuthTypes } from "./constants";
 import { BearerAuthProvider } from "./auth/BearerAuthProvider";
 import { SessionManager } from "./session/SessionManager";
-import type { AuthProvider, B6PProviders, FileSystem, Logger, Persistence, Progress, Prompt } from "./providers";
+import type {
+  AuthProvider,
+  B6PProviders,
+  FileSystem,
+  Logger,
+  Persistence,
+  Progress,
+  ProgressTask,
+  Prompt,
+} from "./providers";
 import type { AuthParams } from "./types";
 import { ScriptMetaDataStore } from "./cache/ScriptMetaDataStore";
 import { OrgCache, type OrgCacheSettings } from "./cache/OrgCache";
@@ -63,6 +72,27 @@ export interface ReportResult {
   orgCacheEntries: number;
   details: string;
 }
+
+/**
+ * The logger a {@link B6PProviders.silent} session uses: every level writes nothing.
+ * @lastreviewed null
+ */
+const SILENT_LOGGER: Logger = { info() {}, warn() {}, error() {}, debug() {} };
+
+/**
+ * The progress provider a {@link B6PProviders.silent} session uses: runs every task in order, as the contract
+ * says, and shows nothing.
+ * @lastreviewed null
+ */
+const SILENT_PROGRESS: Progress = {
+  async withProgress<T>(tasks: ProgressTask<T>[]): Promise<T[]> {
+    const results: T[] = [];
+    for (const task of tasks) {
+      results.push(await task.execute());
+    }
+    return results;
+  },
+};
 
 /**
  * Headless SDK entry point for the BlueStep platform.
@@ -144,8 +174,8 @@ export class B6PCore {
     this.fs = providers.fs;
     this.persistence = providers.persistence;
     this.prompt = providers.prompt;
-    this.logger = providers.logger;
-    this.progress = providers.progress;
+    this.logger = providers.silent === true ? SILENT_LOGGER : providers.logger;
+    this.progress = providers.silent === true ? SILENT_PROGRESS : providers.progress;
     this._isDebugMode = providers.isDebugMode ?? (() => false);
 
     this.auth = providers.auth ?? new BearerAuthProvider(this.persistence, this.prompt, this.logger);
