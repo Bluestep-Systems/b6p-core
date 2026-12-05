@@ -12,7 +12,34 @@ export namespace Gateway {
   export const DEFAULT_URL = "https://gateway.bluestep.net";
 
   /**
-   * Every global-user access token the gateway accepts starts with this.
+   * The prefixes of the platform tokens b6p accepts, stores and sends (web-shared `TokenPrefix`):
+   * - `b6p_g_`: a global user's token, as minted since web-global's strict mints;
+   * - `b6p_t_`: a tenant's own user's token;
+   * - `b6pt_`: the legacy global token, still accepted everywhere (deprecated by the platform, never minted again).
+   *
+   * Minted tokens are the prefix and 48 lower-case hex characters; b6p checks only the prefix and that the rest is
+   * printable ASCII (the alphabet is the platform's business). No prefix is a prefix of another.
+   * @lastreviewed null
+   */
+  export const TOKEN_PREFIXES = ["b6p_g_", "b6p_t_", "b6pt_"] as const;
+
+  /**
+   * Prefixes the platform reserves and b6p never accepts as a platform token: `b6p_o_` is for OAuth access tokens.
+   * A value with one is still a secret, so it is redacted like the others ({@link SECRET_PREFIXES}).
+   * @lastreviewed null
+   */
+  export const RESERVED_TOKEN_PREFIXES = ["b6p_o_"] as const;
+
+  /**
+   * Every prefix that marks a secret: {@link TOKEN_PREFIXES} and {@link RESERVED_TOKEN_PREFIXES}. Anything starting
+   * with one (in any letter case) is redacted from messages and refused where an id, alias, page or name belongs.
+   * @lastreviewed null
+   */
+  export const SECRET_PREFIXES = [...TOKEN_PREFIXES, ...RESERVED_TOKEN_PREFIXES] as const;
+
+  /**
+   * The legacy prefix alone. Kept for consumers that imported it; core no longer reads it.
+   * @deprecated Use {@link TOKEN_PREFIXES} to accept tokens and {@link SECRET_PREFIXES} to recognise secrets.
    * @lastreviewed null
    */
   export const TOKEN_PREFIX = "b6pt_";
@@ -54,6 +81,45 @@ export namespace Gateway {
   export const REFRESH_DAYS = [30, 60, 90, 180, 365] as const;
 
   /**
+   * Device sign-in (`b6p auth login`) and the renewal of the token it makes. The token's scopes, lifetime and name
+   * are the gateway's (`mcp, kb:read, kb:push, registry:read, tokens:self`; 90 days; refreshable;
+   * `b6p on <host> <yyyy-MM-dd HH:mm>`): b6p asks for none of them.
+   * @lastreviewed null
+   */
+  export namespace SignIn {
+    /**
+     * The `client` b6p names itself as when it starts a sign-in.
+     * @lastreviewed null
+     */
+    export const CLIENT = "b6p";
+    /**
+     * The most code points of the computer's name sent as `host` (the gateway cuts to this too).
+     * @lastreviewed null
+     */
+    export const MAX_HOST = 40;
+    /**
+     * The most code points of `client`, `clientVersion` and `platform`.
+     * @lastreviewed null
+     */
+    export const MAX_LABEL = 32;
+    /**
+     * A renewal is due when this many days or fewer are left.
+     * @lastreviewed null
+     */
+    export const RENEW_WITHIN_DAYS = 30;
+    /**
+     * A renewal gives the token this many days from the moment of renewal (the sign-in's own lifetime).
+     * @lastreviewed null
+     */
+    export const RENEW_DAYS = 90;
+    /**
+     * A due renewal is tried at most once in this long on one computer (unless forced).
+     * @lastreviewed null
+     */
+    export const RENEW_ATTEMPT_INTERVAL_MS = 24 * 60 * 60 * 1_000;
+  }
+
+  /**
    * Request headers specific to the gateway contract.
    * @lastreviewed null
    */
@@ -90,6 +156,21 @@ export namespace Gateway {
     export const REGISTRY_TOMBSTONES = "/api/v1/registry/tombstones";
     export const GIT = "/api/v1/git";
     export const TOKENS = "/api/v1/tokens";
+    /**
+     * Device sign-in's start (`POST`, no token): b6p's `b6p auth login`.
+     * @lastreviewed null
+     */
+    export const DEVICE_LOGINS = "/api/v1/device-logins";
+    /**
+     * Device sign-in's poll (`POST {deviceCode}`, no token).
+     * @lastreviewed null
+     */
+    export const DEVICE_LOGIN_POLL = "/api/v1/device-logins/poll";
+    /**
+     * The gateway's sign-in options (`GET`, anonymous); `deviceLogin: true` when device sign-in is on.
+     * @lastreviewed null
+     */
+    export const AUTH_OPTIONS = "/api/v1/auth/options";
     /**
      * The gateway's MCP endpoint (streamable HTTP), which takes the same `b6pt_` token with the `mcp` scope.
      * @lastreviewed null

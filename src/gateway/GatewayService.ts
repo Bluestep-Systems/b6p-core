@@ -5,6 +5,7 @@ import type { GatewayGitOptions } from "./GatewayGit";
 import { GatewayMarketplace } from "./GatewayMarketplace";
 import type { GatewayContext } from "./GatewayContext";
 import { GatewayTokenService, listVia } from "./GatewayTokenService";
+import { GatewaySignInService } from "./GatewaySignIn";
 import { Err } from "../Err";
 import { Gateway } from "../constants/Gateway";
 import { Http } from "../constants/Http";
@@ -12,7 +13,7 @@ import { Http } from "../constants/Http";
 /**
  * Why the gateway's `/mcp` would not take the stored token ({@link GatewayService.mcpCheck}):
  * - `token-missing`: no token is stored (signed out); nothing was sent;
- * - `token-malformed`: what is stored is not a `b6pt_` token; nothing was sent;
+ * - `token-malformed`: what is stored is not a platform token (`b6p_g_`, `b6p_t_` or `b6pt_`); nothing was sent;
  * - `token-invalid`: the gateway did not accept it: it has expired or was revoked (the gateway does not say which);
  * - `scope-missing`: the token lacks a scope `/mcp` needs (`scope` names it when the gateway did);
  * - `not-permitted`: any other 403.
@@ -116,6 +117,13 @@ export class GatewayService {
   readonly tokens: GatewayTokenService;
 
   /**
+   * Device sign-in (`b6p auth login`), sign-out, renewal of the token a sign-in made, and an offline status of the
+   * stored token.
+   * @lastreviewed null
+   */
+  readonly signIn: GatewaySignInService;
+
+  /**
    * Marketplace repos: list and pull a plain working clone (no push).
    * @lastreviewed null
    */
@@ -131,6 +139,7 @@ export class GatewayService {
     this.client = new GatewayClient(ctx);
     this.git = new GatewayGit(ctx, this.client, options.git);
     this.tokens = new GatewayTokenService(this.client, ctx);
+    this.signIn = new GatewaySignInService(this.client, this.tokens, ctx);
     this.marketplace = new GatewayMarketplace(this.client, this.git);
     this.kb = new GatewayKb(this.client, this.git);
   }

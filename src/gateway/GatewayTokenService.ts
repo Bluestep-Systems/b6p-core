@@ -14,9 +14,9 @@ import type {
   JsonObject,
   JsonValue,
 } from "../types";
-import type { GatewayClient, GatewayRequestOptions } from "./GatewayClient";
+import type { GatewayClient, GatewayRequestOptions, GatewaySequence } from "./GatewayClient";
 import type { GatewayContext } from "./GatewayContext";
-import { gatewayTokenProblem, redactToken } from "./GatewayToken";
+import { containsTokenShape, gatewayTokenProblem, redactToken } from "./GatewayToken";
 
 /**
  * Whitespace or control characters; refused in an alias or a scope.
@@ -162,7 +162,7 @@ export class GatewayTokenService {
    * Revoking the stored token is allowed: the result says `revokedCurrent: true`, and the stored
    * token is left in place for the consumer to deal with.
    *
-   * @throws {Err.GatewayInvalidArgumentError} before sending, for an empty id-or-alias or one containing `b6pt_`
+   * @throws {Err.GatewayInvalidArgumentError} before sending, for an empty id-or-alias or one containing a token prefix
    * @throws {Err.GatewayNotFoundError} no token of the caller's has that id or alias
    * @throws {Err.GatewayTokenAmbiguousError} it matches one token's id and another's alias
    * @lastreviewed null
@@ -233,12 +233,33 @@ export class GatewayTokenService {
         `A refreshed token's lifetime must be a whole number of days from 1 to ${Gateway.MAX_REFRESH_DAYS}.`
       );
     }
+    const { expectedToken } = options;
     // ONE queue entry for list + rotate + store, so no queued request runs between the gateway
     // revoking the old token and the replacement landing in the store; and ONE token read
     // (`seq.token()`), so `current`, the token the rotate presents and the store's `expected` agree.
-    return this.client.sequence(async (seq) => {
+    // With `expectedToken`, that one token is the given one, and the store must still hold it.
+    const run = <T>(unit: (seq: GatewaySequence) => Promise<T>): Promise<T> =>
+      expectedToken === undefined
+        ? this.client.sequence(unit)
+        : this.client.sequenceAs(
+            expectedToken,
+            unit,
+            options.origin === undefined ? undefined : { origin: options.origin }
+          );
+    return run(async (seq) => {
+      if (expectedToken !== undefined && (await this.ctx.gatewayToken.token()) !== expectedToken) {
+        throw new Err.GatewayConflictError(
+          "The stored token is no longer the one this rotation was asked for; nothing was rotated.",
+          "stored-token-changed"
+        );
+      }
       const listed = await listSupport(seq.request);
       const target = pick(listed.tokens, wanted);
+      if (expectedToken !== undefined && !target.current) {
+        throw new Err.GatewayInvalidArgumentError(
+          "The given id or alias names a token other than the stored one; nothing was rotated."
+        );
+      }
       if (days !== undefined) {
         requireRefreshableServed(listed.refreshableKnown);
       }
@@ -296,7 +317,7 @@ export class GatewayTokenService {
         if (problem) {
           throw new Error(`the replacement is not usable as a gateway token: ${problem}`);
         }
-        await this.ctx.gatewayTokenStore.replace(await seq.token(), secret);
+        await this.ctx.gatewayTokenStore.replace(await seq.token(), secret, parsed.minted);
       } catch (error) {
         storeFailure = redactToken(
           redactToken(error instanceof Error ? error.message : String(error), secret),
@@ -333,7 +354,7 @@ export class GatewayTokenService {
    * token may do either, for any of the caller's tokens, itself included. The request is sent even
    * when the list says the flag is already as asked; the result's `was` tells the consumer.
    *
-   * @throws {Err.GatewayInvalidArgumentError} before sending, for an empty id-or-alias or one containing `b6pt_`
+   * @throws {Err.GatewayInvalidArgumentError} before sending, for an empty id-or-alias or one containing a token prefix
    * @throws {Err.GatewayNotFoundError} no token of the caller's has that id or alias, it was revoked or
    *   rotated between the list and the change (a coded 404), or the gateway does not serve the route
    *   (a bare 404: one that predates refreshable tokens)
@@ -460,7 +481,7 @@ function requireRefreshableServed(refreshableKnown: boolean): void {
 
 /**
  * Check an id-or-alias argument before anything is sent, and return it trimmed. A value that
- * contains `b6pt_` anywhere is taken for a pasted secret: refused, never sent, never quoted.
+ * contains a token prefix (`b6p_g_`, `b6p_t_`, `b6pt_`, `b6p_o_`, any case) anywhere is taken for a pasted secret: refused, never sent, never quoted.
  * @lastreviewed null
  */
 function checkIdOrAlias(idOrAlias: string): string {
@@ -468,9 +489,9 @@ function checkIdOrAlias(idOrAlias: string): string {
   if (wanted.length === 0) {
     throw new Err.GatewayInvalidArgumentError("No token id or alias was given.");
   }
-  if (wanted.includes(Gateway.TOKEN_PREFIX)) {
+  if (containsTokenShape(wanted)) {
     throw new Err.GatewayInvalidArgumentError(
-      `The given id or alias contains ${Gateway.TOKEN_PREFIX}, so it looks like a token secret; it was not sent.`
+      `The given id or alias contains a token prefix (${Gateway.SECRET_PREFIXES.join(", ")}), so it looks like a token secret; it was not sent.`
     );
   }
   return wanted;
@@ -753,9 +774,9 @@ function checkAlias(alias: string): void {
   if (BAD_CHARS.test(alias)) {
     throw new Err.GatewayInvalidArgumentError("The token's alias contains whitespace or control characters.");
   }
-  if (alias.includes(Gateway.TOKEN_PREFIX)) {
+  if (containsTokenShape(alias)) {
     throw new Err.GatewayInvalidArgumentError(
-      `The token's alias contains ${Gateway.TOKEN_PREFIX}, which is reserved for token secrets; it was not sent.`
+      `The token's alias contains a token prefix (${Gateway.SECRET_PREFIXES.join(", ")}), which is reserved for token secrets; it was not sent.`
     );
   }
 }

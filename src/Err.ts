@@ -1489,16 +1489,16 @@ export namespace Err {
      */
     declare readonly secret: string;
     /**
-     * Which operation minted it.
+     * Which operation minted it (`login`: a device sign-in's approved answer).
      * @lastreviewed null
      */
-    readonly operation: "create" | "rotate";
+    readonly operation: "create" | "rotate" | "login";
     /**
      * Whether the secret is now the stored token (only ever `true` for a rotation of the stored token).
      * @lastreviewed null
      */
     readonly stored: boolean;
-    constructor(message: string, operation: "create" | "rotate", secret: string, stored: boolean) {
+    constructor(message: string, operation: "create" | "rotate" | "login", secret: string, stored: boolean) {
       super(message, null, "off-contract");
       this.name = "GatewayOffContractTokenError";
       this.operation = operation;
@@ -1677,6 +1677,62 @@ export namespace Err {
       this.reason = reason;
       this.gatewayReason = gatewayReason;
       this.source = source;
+    }
+  }
+
+  /**
+   * The caller's signal stopped a gateway operation (code `aborted`): before a queued request was sent, or while it
+   * was under way (its answer, if any, was not read).
+   * @lastreviewed null
+   */
+  export class GatewayAbortedError extends GatewayError {
+    constructor(message: string) {
+      super(message, null, "aborted");
+      this.name = "GatewayAbortedError";
+    }
+  }
+
+  /**
+   * A device sign-in (`core.gateway.signIn.login`, `b6p auth login`) ended without a token. `reason` says why:
+   * - `unavailable`: the gateway does not offer device sign-in (its switch is off, or it predates it: the start
+   *   route answered 404, or the sign-in options say so); nothing was started;
+   * - `denied`: the person chose Deny in the browser;
+   * - `expired`: the code expired (10 minutes) before it was allowed, or the gateway no longer knows it;
+   * - `rate-limited`: too many sign-ins were started from this network (`retryAfterSeconds` says how long to wait);
+   * - `aborted`: the caller's signal stopped it (Ctrl-C); the code simply expires at the gateway. When the approval
+   *   had already arrived, its token is stored anyway (`signedIn: true`) and the token it replaced is NOT revoked:
+   *   the message says so, naming both.
+   * The message never holds the device code, the user code or a token.
+   * @lastreviewed null
+   */
+  export class GatewayDeviceLoginError extends GatewayError {
+    /**
+     * Which of the situations above it was.
+     * @lastreviewed null
+     */
+    readonly reason: "unavailable" | "denied" | "expired" | "rate-limited" | "aborted";
+    /**
+     * For `rate-limited`: the gateway's `Retry-After`, in seconds, when it sent one. Otherwise `null`.
+     * @lastreviewed null
+     */
+    readonly retryAfterSeconds: number | null;
+    /**
+     * `true` only for an `aborted` sign-in whose approval arrived first: its token is stored, and b6p is signed in.
+     * @lastreviewed null
+     */
+    readonly signedIn: boolean;
+    constructor(
+      message: string,
+      reason: GatewayDeviceLoginError["reason"],
+      status: number | null,
+      retryAfterSeconds: number | null = null,
+      signedIn = false
+    ) {
+      super(message, status, reason);
+      this.name = "GatewayDeviceLoginError";
+      this.reason = reason;
+      this.retryAfterSeconds = retryAfterSeconds;
+      this.signedIn = signedIn;
     }
   }
 

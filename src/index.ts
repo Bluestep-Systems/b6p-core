@@ -37,6 +37,8 @@ export type {
   ConfirmOptions,
   FileStat,
   FileSystem,
+  GatewaySignInStore,
+  GatewayStoredToken,
   GatewayTokenSource,
   GatewayTokenStore,
   LockDiagnoser,
@@ -105,6 +107,18 @@ export type {
   GatewayPushResult,
 } from "./gateway/GatewayGit";
 export { GatewayTokenService } from "./gateway/GatewayTokenService";
+export { GatewaySignInService } from "./gateway/GatewaySignIn";
+export type {
+  GatewayLoginOptions,
+  GatewayLoginResult,
+  GatewayLogoutResult,
+  GatewayRenewReason,
+  GatewayRenewResult,
+  GatewayReplacedToken,
+  GatewayRevokeProblem,
+  GatewaySignInCode,
+  GatewaySignInStatus,
+} from "./gateway/GatewaySignIn";
 export { GatewayMarketplace } from "./gateway/GatewayMarketplace";
 export type { GatewayMarketplacePullOptions, GatewayMarketplacePullResult } from "./gateway/GatewayMarketplace";
 export { GatewayKb } from "./gateway/GatewayKb";
@@ -120,6 +134,8 @@ export type {
 } from "./gateway/GatewayKb";
 export { GatewayClient, gatewayErrorFor, parseGatewayOrigin } from "./gateway/GatewayClient";
 export type {
+  GatewayAnonymousResponse,
+  GatewayPin,
   GatewayClientOptions,
   GatewayMcpProbe,
   GatewayRequestOptions,
@@ -129,7 +145,13 @@ export type {
   GatewayTextResponse,
 } from "./gateway/GatewayClient";
 export type { GatewayContext, GatewayFetch } from "./gateway/GatewayContext";
-export { gatewayTokenProblem, redactToken } from "./gateway/GatewayToken";
+export {
+  containsTokenShape,
+  gatewayTokenPrefixOf,
+  gatewayTokenProblem,
+  redactToken,
+  redactTokenShapes,
+} from "./gateway/GatewayToken";
 
 // ─── git's credential helper ─────────────────────────────────────────
 export {
@@ -224,6 +246,8 @@ export type { UpdateInfo, GithubRelease, ClientInfo, UpdateServiceConfig } from 
 export { MockFileSystem } from "./testing/MockFileSystem";
 export { FakeGateway } from "./testing/FakeGateway";
 export type {
+  FakeGatewayDeviceApproval,
+  FakeGatewayDeviceLogin,
   FakeGatewayFailure,
   FakeGatewayRequest,
   FakeGatewayRoute,
@@ -243,6 +267,8 @@ export type {
   SessionData,
   AuthParams,
   BearerAuthParams,
+  GatewaySignInAccount,
+  GatewaySignInRecord,
   MetaDataDotJsonContent,
   Settings,
   TsConfig,
