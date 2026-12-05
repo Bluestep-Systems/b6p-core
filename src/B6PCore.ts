@@ -26,7 +26,7 @@ import { ScriptService } from "./script/ScriptService";
 import { UpdateService } from "./update/UpdateService";
 import { GatewayService } from "./gateway/GatewayService";
 import { SchemaService } from "./schema/SchemaService";
-import type { GatewayTokenSource, GatewayTokenStore } from "./providers";
+import type { GatewaySignInStore, GatewayTokenSource, GatewayTokenStore } from "./providers";
 import { Gateway } from "./constants/Gateway";
 import { SettingsKeys } from "./constants/SettingsKeys";
 
@@ -55,12 +55,52 @@ function gatewayTokenFrom(auth: AuthProvider<AuthParams>): GatewayTokenSource {
  */
 function gatewayTokenStoreFrom(auth: AuthProvider<AuthParams>): GatewayTokenStore {
   if (auth instanceof BearerAuthProvider) {
-    return { replace: (expected, next) => auth.replaceStoredToken(expected, next) };
+    return { replace: (expected, next, minted) => auth.replaceStoredToken(expected, next, minted) };
   }
   return {
     replace: async () => {
       throw new Error("The configured auth provider stores no gateway token to replace.");
     },
+  };
+}
+
+/**
+ * The lock one device sign-in, renewal or sign-out at a time holds ({@link GatewaySignInStore.exclusive}).
+ * @lastreviewed null
+ */
+const GATEWAY_SIGN_IN_LOCK = "b6p:gateway_sign_in";
+
+/**
+ * The store behind device sign-in ({@link GatewaySignInStore}): the bearer provider's one stored token and its
+ * sign-in record, the renewal lock and the last renewal attempt (public state). Any other {@link AuthProvider}
+ * stores no gateway token: nothing reads as stored, and storing is refused. The lifecycle lock
+ * ({@link GATEWAY_SIGN_IN_LOCK}) is shared by login, renewal and sign-out.
+ * @lastreviewed null
+ */
+function gatewaySignInStoreFrom(auth: AuthProvider<AuthParams>, persistence: Persistence): GatewaySignInStore {
+  const renewal = {
+    exclusive: <T>(work: () => Promise<T>): Promise<T> => exclusive(persistence, GATEWAY_SIGN_IN_LOCK, work),
+    lastRenewAttempt: async (): Promise<string | undefined> => {
+      const value = await persistence.get<unknown>(PublicKeys.GATEWAY_RENEWAL);
+      return typeof value === "string" ? value : undefined;
+    },
+    recordRenewAttempt: (at: string): Promise<void> => persistence.set(PublicKeys.GATEWAY_RENEWAL, at),
+  };
+  if (auth instanceof BearerAuthProvider) {
+    return {
+      read: () => auth.storedSignIn(),
+      store: (token, signIn) => auth.storeSignIn(token, signIn),
+      forget: (expected) => auth.forget(expected),
+      ...renewal,
+    };
+  }
+  return {
+    read: async () => undefined,
+    store: async () => {
+      throw new Error("The configured auth provider stores no gateway token; the signed-in token was not stored.");
+    },
+    forget: async () => true,
+    ...renewal,
   };
 }
 
@@ -243,6 +283,7 @@ export class B6PCore {
       ...platform,
       gatewayToken: gatewayTokenFrom(this.auth),
       gatewayTokenStore: gatewayTokenStoreFrom(this.auth),
+      gatewaySignIn: gatewaySignInStoreFrom(this.auth, this.persistence),
       gatewayUrl,
       fetchFn: providers.fetchFn ?? globalThis.fetch.bind(globalThis),
     });

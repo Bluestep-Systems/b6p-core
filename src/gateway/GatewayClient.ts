@@ -5,7 +5,7 @@ import { MimeTypes } from "../constants/MimeTypes";
 import { Err } from "../Err";
 import type { GatewayErrorBody, JsonValue } from "../types";
 import type { GatewayContext } from "./GatewayContext";
-import { gatewayTokenProblem, redactToken, redactTokenShapes } from "./GatewayToken";
+import { containsTokenShape, gatewayTokenProblem, redactToken, redactTokenShapes } from "./GatewayToken";
 
 /**
  * Hosts allowed to use plain `http:`; everything else must be `https:`, so the bearer token never
@@ -198,6 +198,56 @@ export interface GatewayTextResponse {
 export interface GatewayMcpProbe {
   status: number;
   refusal: Err.GatewayError | null;
+}
+
+/**
+ * What pins an operation's requests ({@link GatewayClient.sequenceAs}, {@link GatewayClient.anonymous}): the one
+ * gateway origin they all go to (a configured gateway that no longer is this origin is refused with
+ * {@link Err.GatewayConfigError}, nothing sent), and the signal that stops them, queued or under way
+ * ({@link Err.GatewayAbortedError}).
+ * @lastreviewed null
+ */
+export interface GatewayPin {
+  origin: string;
+  signal?: AbortSignal;
+}
+
+/**
+ * An `error` code as the gateway's contract spells them; anything else in that member is not passed on.
+ * @lastreviewed null
+ */
+const ERROR_CODE = /^[a-z][a-z0-9-]{0,39}$/;
+
+/**
+ * An answer to {@link GatewayClient.anonymous}, whatever its status.
+ * @lastreviewed null
+ */
+export interface GatewayAnonymousResponse {
+  /**
+   * The HTTP status (never a redirect: that is thrown).
+   * @lastreviewed null
+   */
+  status: number;
+  /**
+   * The parsed JSON body; `undefined` when it was empty, not JSON, or (for a refusal) did not arrive.
+   * @lastreviewed null
+   */
+  body: JsonValue | undefined;
+  /**
+   * The body's `error` code, when it had one.
+   * @lastreviewed null
+   */
+  code: string | null;
+  /**
+   * The `Retry-After` header in seconds, when it was a whole number.
+   * @lastreviewed null
+   */
+  retryAfterSeconds: number | null;
+  /**
+   * What was asked, for messages (`POST /api/v1/device-logins`).
+   * @lastreviewed null
+   */
+  what: string;
 }
 
 /**
@@ -534,23 +584,137 @@ export class GatewayClient {
    * @lastreviewed null
    */
   sequence<T>(unit: (seq: GatewaySequence) => Promise<T>): Promise<T> {
+    return this.queue(unit, () => this.requireToken());
+  }
+
+  /**
+   * {@link sequence}, presenting `token` instead of the stored one (and, with `pin`, only to the pinned origin, and
+   * stopped by its signal; see {@link GatewayPin}): for a request that must be made with a token
+   * b6p holds but is not (or soon not) the stored one, such as revoking the token a new sign-in replaced, with
+   * that token's own `tokens:self`. `token` is checked as the stored one is ({@link gatewayTokenProblem}); every
+   * other rule is {@link sequence}'s (gateway origin only, queued, no redirects, never in a message).
+   * @lastreviewed null
+   */
+  sequenceAs<T>(token: string, unit: (seq: GatewaySequence) => Promise<T>, pin?: GatewayPin): Promise<T> {
+    return this.queue(unit, async () => checkedToken(token), pin);
+  }
+
+  /**
+   * One JSON request that carries no token and no cookie, for the gateway's anonymous routes (device sign-in's
+   * start and poll, the sign-in options). Queued like every request, gateway origin only, never redirected.
+   * Unlike {@link request} it does not throw for a non-2xx answer: the caller reads `status`, `code` and
+   * `retryAfterSeconds` and decides. The server's own message is never returned, so nothing it echoes (a code
+   * from the body) can reach a message.
+   *
+   * @throws {Err.GatewayUnavailableError} no answer (network, timeout), or a 2xx whose body broke off
+   * @throws {Err.GatewayUnexpectedResponseError} a redirect (`redirect-refused`)
+   * @throws {Err.GatewayConfigError} the configured gateway URL or the path is unusable
+   * @lastreviewed null
+   */
+  anonymous(
+    method: string,
+    path: string,
+    body?: JsonValue,
+    pin?: Partial<GatewayPin>
+  ): Promise<GatewayAnonymousResponse> {
+    const fixed = pin?.origin === undefined ? undefined : { origin: pin.origin, signal: pin.signal };
+    return this.queue(
+      async () => {
+        const exchange = await this.sendRaw(
+          fixed === undefined ? await this.origin() : await this.pinnedOrigin(fixed),
+          method,
+          path,
+          null,
+          MimeTypes.APPLICATION_JSON,
+          body === undefined ? undefined : JSON.stringify(body),
+          pin?.signal
+        );
+        const { response, text, what } = exchange;
+        this.refuseRedirect(response, what);
+        if (text === null && response.ok) {
+          throw new Err.GatewayUnavailableError(
+            `${what}: the gateway answered ${response.status} but the body did not arrive.`,
+            response.status,
+            null
+          );
+        }
+        let parsed: JsonValue | undefined;
+        try {
+          parsed = text === null || text.length === 0 ? undefined : (JSON.parse(text) as JsonValue);
+        } catch {
+          parsed = undefined;
+        }
+        // Only a code shaped like the contract's codes; anything else (a server echoing a secret there) is dropped.
+        const code =
+          typeof parsed === "object" &&
+          parsed !== null &&
+          !Array.isArray(parsed) &&
+          typeof parsed.error === "string" &&
+          ERROR_CODE.test(parsed.error) &&
+          !containsTokenShape(parsed.error)
+            ? parsed.error
+            : null;
+        const retryAfter = response.headers.get("Retry-After");
+        const retryAfterSeconds =
+          retryAfter !== null && /^\d{1,6}$/.test(retryAfter.trim()) ? Number(retryAfter) : null;
+        return { status: response.status, body: parsed, code, retryAfterSeconds, what };
+      },
+      async () => {
+        throw new Err.GatewayConfigError("An anonymous gateway request may not read the token.");
+      },
+      pin?.signal === undefined ? undefined : { origin: pin.origin, signal: pin.signal }
+    );
+  }
+
+  /**
+   * `pin.origin`, after checking the configured gateway still is that origin: a setting changed in the middle of
+   * an operation is refused, so nothing an operation began on one gateway (a device code, a token) is sent to
+   * another.
+   * @lastreviewed null
+   */
+  private async pinnedOrigin(pin: { origin?: string }): Promise<string> {
+    if (pin.origin === undefined) {
+      return this.origin();
+    }
+    let now: string | null;
+    try {
+      now = await this.origin();
+    } catch {
+      now = null;
+    }
+    if (now !== pin.origin) {
+      throw new Err.GatewayConfigError(
+        "The configured gateway changed while an operation on another gateway was under way; nothing was sent."
+      );
+    }
+    return pin.origin;
+  }
+
+  private queue<T>(
+    unit: (seq: GatewaySequence) => Promise<T>,
+    readToken: () => Promise<string>,
+    pin?: Partial<GatewayPin>
+  ): Promise<T> {
     const run = async (): Promise<T> => {
+      if (pin?.signal?.aborted) {
+        throw new Err.GatewayAbortedError("The operation was stopped before this request was sent.");
+      }
       let read: Promise<string> | undefined;
       let open = true;
-      const token = (): Promise<string> => (read ??= this.requireToken());
+      const token = (): Promise<string> => (read ??= readToken());
       const seq: GatewaySequence = {
         token,
         request: async (method, path, options = {}) => {
           if (!open) {
             throw new Err.GatewayConfigError("A gateway request was sent through a sequence that has ended.");
           }
-          return (await this.send(method, path, options, token)).body;
+          return (await this.send(method, path, options, token, pin)).body;
         },
         requestDetailed: async (method, path, options = {}) => {
           if (!open) {
             throw new Err.GatewayConfigError("A gateway request was sent through a sequence that has ended.");
           }
-          return this.send(method, path, options, token);
+          return this.send(method, path, options, token, pin);
         },
       };
       try {
@@ -663,15 +827,7 @@ export class GatewayClient {
   }
 
   private async requireToken(): Promise<string> {
-    const token = await this.ctx.gatewayToken.token();
-    if (token === undefined || token.length === 0) {
-      throw new Err.GatewayAuthError("No gateway access token is available.", "token-missing", null);
-    }
-    const problem = gatewayTokenProblem(token);
-    if (problem) {
-      throw new Err.GatewayAuthError(`The gateway access token is not usable: ${problem}.`, "token-malformed", null);
-    }
-    return token;
+    return checkedToken(await this.ctx.gatewayToken.token());
   }
 
   // The URL for `path` on the gateway's origin, refused when it is not an absolute path or resolves off it.
@@ -723,7 +879,8 @@ export class GatewayClient {
     path: string,
     readToken: (() => Promise<string>) | null,
     accept: string,
-    body?: string
+    body?: string,
+    signal?: AbortSignal
   ): Promise<RawExchange> {
     const url = urlOn(origin, path);
     const token = readToken === null ? undefined : await readToken();
@@ -741,12 +898,20 @@ export class GatewayClient {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     timer.unref?.();
+    const stop = (): void => controller.abort();
+    signal?.addEventListener("abort", stop, { once: true });
     init.signal = controller.signal;
     try {
       let response: Response;
       try {
+        if (signal?.aborted) {
+          throw new Err.GatewayAbortedError(`${what}: the operation was stopped before this request was sent.`);
+        }
         response = await this.ctx.fetchFn(url, init);
       } catch (error) {
+        if (signal?.aborted) {
+          throw new Err.GatewayAbortedError(`${what}: the operation was stopped while this request was under way.`);
+        }
         const why = controller.signal.aborted
           ? `no answer within ${this.timeoutMs} ms`
           : `the request failed (${redactToken(error instanceof Error ? error.message : String(error), token)})`;
@@ -760,9 +925,12 @@ export class GatewayClient {
         // The status has arrived and stands; only the body is missing.
         text = null;
       }
+      // An answer that arrived is returned even when the signal fired meanwhile: it may carry a secret, which the
+      // caller must keep.
       return { response, text, url, what, token };
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
     }
   }
 
@@ -770,9 +938,10 @@ export class GatewayClient {
     method: string,
     path: string,
     options: GatewayRequestOptions,
-    readToken: () => Promise<string>
+    readToken: () => Promise<string>,
+    pin?: Partial<GatewayPin>
   ): Promise<GatewayResponse> {
-    const url = await this.urlFor(path);
+    const url = pin?.origin === undefined ? await this.urlFor(path) : urlOn(await this.pinnedOrigin(pin), path);
     for (const [key, value] of Object.entries(options.query ?? {})) {
       if (value !== undefined) {
         url.searchParams.set(key, value);
@@ -801,7 +970,12 @@ export class GatewayClient {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     timer.unref?.();
+    const signal = pin?.signal;
+    const stop = (): void => controller.abort();
+    signal?.addEventListener("abort", stop, { once: true });
     init.signal = controller.signal;
+    const stopped = (): Err.GatewayAbortedError =>
+      new Err.GatewayAbortedError(`${what}: the operation was stopped while this request was under way.`);
 
     const failure = (error: unknown): string =>
       controller.signal.aborted
@@ -813,8 +987,14 @@ export class GatewayClient {
     let bodyFailure = "";
     try {
       try {
+        if (signal?.aborted) {
+          throw stopped();
+        }
         response = await this.ctx.fetchFn(url, init);
       } catch (error) {
+        if (signal?.aborted) {
+          throw stopped();
+        }
         throw new Err.GatewayUnavailableError(
           `${what}: the gateway could not be reached: ${failure(error)}.`,
           null,
@@ -829,6 +1009,7 @@ export class GatewayClient {
       }
     } finally {
       clearTimeout(timer);
+      signal?.removeEventListener("abort", stop);
     }
 
     this.ctx.logger.debug(`gateway ${what} -> ${response.status}`);
@@ -860,6 +1041,22 @@ export class GatewayClient {
       );
     }
   }
+}
+
+/**
+ * `token`, when it is a usable gateway token; else the typed refusal (`token-missing`, `token-malformed`). The
+ * reason never quotes the value.
+ * @lastreviewed null
+ */
+function checkedToken(token: string | undefined): string {
+  if (token === undefined || token.length === 0) {
+    throw new Err.GatewayAuthError("No gateway access token is available.", "token-missing", null);
+  }
+  const problem = gatewayTokenProblem(token);
+  if (problem) {
+    throw new Err.GatewayAuthError(`The gateway access token is not usable: ${problem}.`, "token-malformed", null);
+  }
+  return token;
 }
 
 /**

@@ -189,7 +189,7 @@ for (const [label, token] of [
 
 test("gatewayTokenProblem accepts a well-formed token and names the problem otherwise", () => {
   assert.strictEqual(gatewayTokenProblem(TOKEN), null);
-  assert.match(gatewayTokenProblem("x"), /does not start with b6pt_/);
+  assert.match(gatewayTokenProblem("x"), /does not start with b6p_g_, b6p_t_, b6pt_/);
   assert.match(gatewayTokenProblem(""), /empty/);
 });
 

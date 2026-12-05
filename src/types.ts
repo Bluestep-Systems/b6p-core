@@ -138,6 +138,72 @@ export interface AuthParams {
 export interface BearerAuthParams extends AuthParams {
   readonly scheme: "bearer";
   token: string;
+  /**
+   * Present when `b6p auth login` (the gateway's device sign-in) made the token: what the gateway said about it.
+   * Absent for a pasted token (`b6p auth set`, or anything stored before core 1.9.0).
+   * @lastreviewed null
+   */
+  signIn?: GatewaySignInRecord;
+}
+
+/**
+ * The account a device sign-in was allowed by, as the gateway stored it when the sign-in was claimed.
+ * @lastreviewed null
+ */
+export interface GatewaySignInAccount {
+  /**
+   * The display name.
+   * @lastreviewed null
+   */
+  name: string;
+  /**
+   * The sign-in name, usually an email address.
+   * @lastreviewed null
+   */
+  login: string;
+}
+
+/**
+ * What b6p keeps beside a token a device sign-in made (`core.gateway.signIn.login`): enough to show it offline,
+ * revoke it when it is replaced or signed out, and renew it before it expires. Never the device code or the user
+ * code.
+ * @lastreviewed null
+ */
+export interface GatewaySignInRecord {
+  /**
+   * The gateway origin that minted it (e.g. `https://gateway.bluestep.net`). The token is revoked or renewed only
+   * against this origin.
+   * @lastreviewed null
+   */
+  gateway: string;
+  /**
+   * The token's id at the gateway, `null` when it is not known (a rotation whose answer was off-contract); a
+   * revoke then finds it through the token list.
+   * @lastreviewed null
+   */
+  tokenId: string | null;
+  /**
+   * The token's name, `b6p on <host> <yyyy-MM-dd HH:mm>`.
+   * @lastreviewed null
+   */
+  alias: string;
+  /**
+   * Who allowed it, `null` when the gateway did not say.
+   * @lastreviewed null
+   */
+  account: GatewaySignInAccount | null;
+  scopes: string[];
+  /**
+   * When it expires (ISO 8601), `null` for never.
+   * @lastreviewed null
+   */
+  expiresAt: string | null;
+  refreshable: boolean;
+  /**
+   * When b6p stored it (ISO 8601): the sign-in, or the last renewal.
+   * @lastreviewed null
+   */
+  storedAt: string;
 }
 
 /**
@@ -1321,6 +1387,20 @@ export interface GatewayTokenRotateOptions {
    * @lastreviewed null
    */
   days?: number;
+  /**
+   * Rotate only the stored token, and only while it is still this one: the rotation presents exactly this token
+   * (never a re-read of the store), refuses unsent when the store now holds another
+   * (`Err.GatewayConflictError` code `stored-token-changed`) or when the id or alias names a token other than the
+   * one presenting (`Err.GatewayInvalidArgumentError`). For `core.gateway.signIn`'s renewal. A secret.
+   * @lastreviewed null
+   */
+  expectedToken?: string;
+  /**
+   * With `expectedToken`: the one gateway origin the rotation goes to; a configured gateway that is no longer it is
+   * refused unsent (`Err.GatewayConfigError`).
+   * @lastreviewed null
+   */
+  origin?: string;
 }
 
 /**
