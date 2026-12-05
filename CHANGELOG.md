@@ -7,6 +7,36 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-05
+
+### Added
+
+- `signIn.login({ gateway })` signs in to a gateway other than the configured one (`b6p auth login --hostname`): the
+  sign-in is pinned to it (anonymous requests only), the configuration is untouched while it waits, and once the
+  token is stored, under the sign-in lock, that gateway becomes the configured `gatewayUrl`. The result's
+  `gatewayChanged` says so. New optional `GatewaySignInStore.setGatewayUrl`; `GatewayPin.target`.
+- Recovery files: a secret received but not stored (`GatewayTokenStoreError`, `GatewayOffContractTokenError` with
+  `stored: false`) is written to a new `0600` file `~/.b6p/recovered-token-<timestamp>` (`O_EXCL`), and the error's
+  new `recoveryFile` names it (never the secret). Only when the store is b6p's own files
+  (`SharedFilePersistence`, whose folder is now `directory`). New optional `GatewayContext.recoverSecret`.
+- `Gateway.Scopes.KB_REWRITE` and `Gateway.Scopes.KNOWN`.
+
+### Changed
+
+- The stored token is never presented to a gateway other than the one its sign-in record names: requests, git
+  headers and MCP headers are refused unsent (`GatewayConfigError`), and git's credential helper answers the
+  configured gateway's host with a sign-in's token only when its record names that gateway (tenant hosts and pasted
+  tokens as before). New optional `GitCredentialContext.signIns`.
+- A rotation (renewal, `tokens.rotate`) and a sign-in's store hold SIGINT, SIGTERM and SIGHUP until the replacement
+  is stored, then raise them again.
+
+### Fixed
+
+- A device sign-in's `verificationUri` must be exactly `<the pinned gateway>/device`, with no query, fragment or
+  credentials; anything else is an off-contract start, never shown.
+- An approval whose token id, scopes or other metadata carry a token shape, or whose scopes are not known scope
+  names, is off-contract (`GatewayOffContractTokenError`, the secret kept, not stored).
+
 ## [1.9.0] - 2026-12-05
 
 ### Added
