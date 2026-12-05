@@ -7,6 +7,45 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-05
+
+### Changed
+
+- **Every gateway request is classified by status before its body.** A refusal (say a 404) whose body breaks off
+  is now that refusal, not `GatewayUnavailableError`; only a 2xx whose body breaks off is unavailable, as before.
+  Request paths in messages and debug lines have token-shaped text replaced.
+
+### Added
+
+- **MCP header helper core** (ClickUp CU-1k5g91btxeu): `core.gateway.mcpHeaders({ url? })` returns
+  `{ Authorization: "Bearer <stored token>" }` for an MCP client's header helper (Claude Code `headersHelper`,
+  Codex `http_headers_helper`), so the gateway's MCP needs no `B6PT_TOKEN` environment variable. Offline and
+  uncached: the store is read on every call, so a rotated token is used at the client's next connect or 401
+  retry. A `url` off the gateway's origin is refused (`GatewayConfigError`, not quoted); signed out is
+  `GatewayAuthError` `token-missing`, a malformed value `token-malformed`, neither quoting it.
+  `core.gateway.mcpCheck()` asks `/mcp` whether it takes the token and says why not (`token-missing`,
+  `token-malformed`, `token-invalid`, `scope-missing`, `not-permitted`), with the token's own row (expiry,
+  refreshable) when it holds `tokens:self`. `GatewayClient.mcpHeaders`, `mcpProbe`.
+- **Reading a knowledge-base page**: `core.gateway.kb.readPage(ref, page, { clone, cwd, fallback })`. Docs from
+  `/support/docs/<page>.md` with no token read or sent; an internal knowledge base (`fleet-supers`, `supers`) from
+  `/console/docs/<name>/<page>.md` with the token; any other knowledge base from the clone only. A folder reads its
+  README (`<folder>/` directly, `<folder>` through the gateway's one same-origin redirect). Falls back to the given
+  clone on no token, 401/403, network/timeout/5xx, a broken body or an unexpected answer, never on a 404. The clone
+  must be a clone of that knowledge base and is read at its head through git's objects: symbolic links and
+  submodules are refused, and no path leaves the repository. The result says which source answered, the commit and
+  why it fell back. New `Err.GatewayKbPageError`; types `GatewayKbPage`, `GatewayKbReadPageOptions`,
+  `GatewayKbPageFallbackReason`.
+- Review round 1 (Codex): `mcpCheck` establishes liveness from the token list before the `/mcp` ping (whose
+  scope filter passes non-live tokens through), accepts only a 2xx, throws for 404/429/5xx, and runs both
+  requests on one token read; the clone read refuses git data linked outside `.git`; `readPage` holds ref names
+  and tenants to the gateway's rule; request paths, folders and `cwd` are quoted only with token-shaped text
+  replaced (`redactTokenShapes`); a redirect is pinned to the first request's origin.
+- `GatewayClient.getText(path, { auth, redirectTo })`: a text `GET` whose status decides first (a received 404
+  stays a 404 even when its body then fails), that follows only the one named same-origin redirect, refuses an
+  HTML answer (`not-text`) and, with `auth: false`, never reads the token. `GatewayGit.readFileAtHead(dir, path)`.
+  Constants `Gateway.Paths.MCP`, `PUBLIC_PAGES`, `INTERNAL_PAGES`, `Gateway.PUBLIC_PAGES_KB`,
+  `Gateway.Headers.KNOWLEDGE_BASE_COMMIT`.
+
 ## [1.7.0] - 2026-12-04
 
 ### Added
