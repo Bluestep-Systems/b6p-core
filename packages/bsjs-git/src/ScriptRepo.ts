@@ -30,7 +30,7 @@ import {
   type DraftCompileOutcome,
 } from "./serverBuild";
 import { basicTokenFetch, createProxyHttp, type FetchLike } from "./http";
-import { compoundId, publishMutationFor, type ScriptRef } from "./scriptKey";
+import { compoundId, graphQlString, publishMutationFor, type ScriptRef } from "./scriptKey";
 
 /**
  * The script's editable branch.
@@ -739,14 +739,22 @@ export class ScriptRepo {
   /**
    * Whether the script publishes over git, read with a query (no write, nothing is switched).
    * @returns `gitPublishing` and, when it is, the clone URL as the platform reports it.
-   * @throws {GitModeError} when the platform does not answer.
+   * @throws {GitModeError} when the platform does not answer, or the script's class id or seqnum is not all digits
+   *         (refused before any request).
    * @lastreviewed null
    */
   async gitMode(): Promise<{ readonly gitPublishing: boolean; readonly cloneUrl: string | null }> {
     const { typeName } = publishMutationFor(this.script);
+    // The id goes into the document, and a server's refusal of a literal quotes it back: only digits are sent, and the
+    // refusal names no value (a malformed key may be a pasted secret).
+    if (!/^\d+$/.test(this.script.classid) || !/^\d+$/.test(this.script.seqnum)) {
+      throw new GitModeError("the script's class id and seqnum must be digits");
+    }
+    // The id is a literal, not a variable: web 26.12.07.00 types the slot `TopId!` and refuses a `String!` variable,
+    // while an older server has no `TopId` type to declare. A string literal fits both.
     const read = await this.#gql(
-      `query GitMode($id: String!) { remoteObject(id: $id) { ... on ${typeName} { gitPublishing gitCloneUrl } } }`,
-      { id: compoundId(this.script) },
+      `query GitMode { remoteObject(id: ${graphQlString(compoundId(this.script))}) { ... on ${typeName} { gitPublishing gitCloneUrl } } }`,
+      {},
       (message, cause) => new GitModeError(message, cause)
     );
     const current = read.data?.remoteObject as GraphQlScript | undefined;

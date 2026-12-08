@@ -69,7 +69,10 @@ and a refused one retried once. Session mode relies on the platform's git proxy 
 `ensureGitMode()` reads the script's `gitPublishing` / `gitCloneUrl` and, only if it is not in GIT mode, runs
 `enableGitPublishing: true` on the script's update mutation (synchronous, creates and seeds the repo, **one-way**).
 `ensureGitModeResult()` is the same, also saying whether this call did the switch. `clone({ ensureGit: true })` does it first; a plain `clone()` never flips a script.
-The mode is read with a real query, `remoteObject(id: "<classid>___<seqnum>") { ... on ScriptFormula|ScriptMergeReport|ScriptEndpoint { gitPublishing gitCloneUrl } }`, not a write.
+The mode is read with a real query, `remoteObject(id: "<classid>___<seqnum>") { ... on ScriptFormula|ScriptMergeReport|ScriptEndpoint { gitPublishing gitCloneUrl } }`, not a write. The id is written as a string literal (web 26.12.07.00 types id slots
+with the `TopId` scalar, which older servers do not have; a literal fits both), so a script key whose class id or
+seqnum is not all digits is refused (`GitModeError`) before any request. `graphQlString(text)` returns that literal
+form (`JSON.stringify`, whose escapes GraphQL accepts); it escapes and does not check that the text is a valid id.
 
 ## Build
 

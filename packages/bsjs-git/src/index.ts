@@ -39,6 +39,7 @@ export {
 } from "./legacy";
 export {
   compoundId,
+  graphQlString,
   parseCompoundId,
   publishMutationFor,
   SCRIPT_PUBLISH_TYPES,

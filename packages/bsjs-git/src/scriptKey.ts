@@ -71,6 +71,16 @@ export function compoundId(key: ScriptRef): string {
 }
 
 /**
+ * The text as a GraphQL string literal. JSON's string escapes are a subset of GraphQL's, so `JSON.stringify` writes a
+ * valid one. For ids written into a document: a literal fits a `TopId`, `ID` and `String` slot alike, so the document
+ * works on servers before and after web 26.12.07.00 (which types id slots `TopId`).
+ * @lastreviewed null
+ */
+export function graphQlString(text: string): string {
+  return JSON.stringify(text);
+}
+
+/**
  * The publish mutation for the script's type.
  * @throws {UnknownScriptTypeError} for a class id with no known publish mutation.
  * @lastreviewed null
