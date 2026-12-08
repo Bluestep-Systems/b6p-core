@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-08
+
 ### Fixed
 
 - Script push and pull, the script URL lookup and `core.schema.generate` work against web 26.12.07.00, which types
