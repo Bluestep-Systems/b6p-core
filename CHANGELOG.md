@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Script push and pull, the script URL lookup and `core.schema.generate` work against web 26.12.07.00, which types
+  every GraphQL id slot as the new `TopId` scalar and refuses an id variable declared `String!` or `ID!`. The git-mode
+  read (`ScriptRepo.gitMode`, before every push and pull) and the script URL lookup now write their ids into the query
+  as string literals, which servers before and after that change both accept. `generate` declares `[TopId!]!` and asks
+  once more with `[ID!]!` when the server has no `TopId` type (servers before 26.12.07.00, while the rings roll out).
+- `@bluestep-systems/b6p-core-bsjs-git` 0.3.2: the `gitMode` fix above, and a new `graphQlString` (a string as a
+  GraphQL literal).
+
 ## [1.9.1] - 2026-12-05
 
 ### Added

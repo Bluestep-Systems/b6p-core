@@ -101,6 +101,19 @@ const RECIPE_RESULT_FIELDS = `
 const SCHEMA_FEATURE_NAME = /\b(generateSchema|schemaRecipe|testSchema|applySchema|verbose)\b/;
 
 /**
+ * A server before web 26.12.07.00 refusing a document that declares a `TopId` variable.
+ * @lastreviewed null
+ */
+const UNKNOWN_TOPID_TYPE = /Unknown type '?TopId'?/;
+
+/**
+ * Thrown by {@link SchemaService}'s post when the server has no `TopId` type, so the caller can ask again with the old
+ * id type. Never leaves the service.
+ * @lastreviewed null
+ */
+class UnknownTopIdTypeError extends Err.GraphQLError {}
+
+/**
  * One entry of a GraphQL response's `errors`, as far as this service reads it.
  * @lastreviewed null
  */
@@ -138,15 +151,24 @@ export class SchemaService {
    * @lastreviewed null
    */
   async generate(org: string | URL, topIds: readonly string[], options: SchemaGenerateOptions = {}): Promise<string> {
-    const data = await this.post<{ generateSchema: string }>(
-      org,
-      "generateSchema",
-      `query GenerateSchema($topIds: [ID!]!, $closure: Boolean!, $portable: Boolean!) {
+    const variables = { topIds: [...topIds], closure: options.closure ?? true, portable: options.portable ?? false };
+    const query = (idType: string): string =>
+      `query GenerateSchema($topIds: [${idType}!]!, $closure: Boolean!, $portable: Boolean!) {
         generateSchema(topIds: $topIds, closure: $closure, portable: $portable)
-      }`,
-      { topIds: [...topIds], closure: options.closure ?? true, portable: options.portable ?? false }
-    );
-    return data.generateSchema;
+      }`;
+    // The ids are the caller's, so they stay a variable (a server's validation error may quote a literal back). Web
+    // 26.12.07.00 types the slot `[TopId!]!`; a server before it has no `TopId` type and is asked again with `ID`.
+    //HUMAN-REVIEW-NEEDED: drop the `ID` fallback once every ring runs web 26.12.07.00 or later.
+    try {
+      return (await this.post<{ generateSchema: string }>(org, "generateSchema", query("TopId"), variables))
+        .generateSchema;
+    } catch (e) {
+      if (!(e instanceof UnknownTopIdTypeError)) {
+        throw e;
+      }
+      return (await this.post<{ generateSchema: string }>(org, "generateSchema", query("ID"), variables))
+        .generateSchema;
+    }
   }
 
   /**
@@ -282,6 +304,9 @@ export class SchemaService {
     if (Array.isArray(body.errors) && body.errors.length > 0) {
       if (body.errors.some((e) => codeOf(e) === "FORBIDDEN")) {
         throw new Err.SchemaForbiddenError(operation);
+      }
+      if (body.errors.some((e) => UNKNOWN_TOPID_TYPE.test(e.message ?? ""))) {
+        throw new UnknownTopIdTypeError(body.errors);
       }
       const tooOld = body.errors.find(
         (e) => codeOf(e) === "ValidationError" && SCHEMA_FEATURE_NAME.test(e.message ?? "")

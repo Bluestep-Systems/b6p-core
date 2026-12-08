@@ -121,11 +121,33 @@ async function test(name, fn) {
     assert.strictEqual(calls[0].url, "https://myorg.bluestep.net/gql");
     assert.strictEqual(calls[0].options.method, "POST");
     assert.match(calls[0].body.query, /generateSchema\(topIds: \$topIds, closure: \$closure, portable: \$portable\)/);
+    assert.match(calls[0].body.query, /\$topIds: \[TopId!\]!/);
     assert.deepStrictEqual(calls[0].body.variables, {
       topIds: ["530023___1", "530023___2"],
       closure: true,
       portable: false,
     });
+  });
+
+  await test("generate asks again with ID ids when the server has no TopId type (before web 26.12.07.00)", async () => {
+    const { service, calls } = makeService((body) =>
+      /TopId/.test(body.query)
+        ? {
+            json: {
+              errors: [
+                {
+                  message: "Validation error (UnknownType@[generateSchema]) : Unknown type 'TopId'",
+                  extensions: { classification: "ValidationError" },
+                },
+              ],
+            },
+          }
+        : { json: { data: { generateSchema: "kind: ManifestSet\n" } } }
+    );
+    assert.strictEqual(await service.generate(ORG, ["530023___1"]), "kind: ManifestSet\n");
+    assert.strictEqual(calls.length, 2);
+    assert.match(calls[1].body.query, /\$topIds: \[ID!\]!/);
+    assert.deepStrictEqual(calls[1].body.variables, calls[0].body.variables);
   });
 
   await test("generate sends closure and portable when given", async () => {

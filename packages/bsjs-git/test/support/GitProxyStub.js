@@ -438,13 +438,19 @@ function createStub() {
         return;
       }
       const { query, variables } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      const read = /remoteObject\(id: \$id\) \{ \.\.\. on (\w+)/.exec(query);
+      // Web 26.12.07.00 types every id slot `TopId`: an id variable declared `String` or `ID` fails validation.
+      if (/\$\w+: *\[?(String|ID)!?\]?!?/.test(query) && /\((id|childId|topIds): \$/.test(query)) {
+        res.end(JSON.stringify({ errors: [{ message: "Validation error (VariableTypeMismatch)", extensions: { classification: "ValidationError" } }] }));
+        return;
+      }
+      const read = /remoteObject\(id: "([^"]*)"\) \{ \.\.\. on (\w+)/.exec(query);
       if (read) {
         // The real read: no write path, so it is answered without touching the script.
         state.modeQueries++;
-        const target = repos.get(variables.id);
+        const id = read[1];
+        const target = repos.get(id);
         const gitMode = target?.mode === "GIT";
-        const typeOk = ["ScriptFormula", "ScriptMergeReport", "ScriptEndpoint"].includes(read[1]);
+        const typeOk = ["ScriptFormula", "ScriptMergeReport", "ScriptEndpoint"].includes(read[2]);
         res.end(
           JSON.stringify({
             data: {
@@ -453,7 +459,7 @@ function createStub() {
                   ? {}
                   : {
                       gitPublishing: gitMode,
-                      gitCloneUrl: gitMode ? `https://stub.example.test/git/${variables.id}` : null,
+                      gitCloneUrl: gitMode ? `https://stub.example.test/git/${id}` : null,
                     },
             },
           })

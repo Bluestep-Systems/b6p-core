@@ -318,6 +318,17 @@ test("ensureGitMode switches a WEBDAV script once and leaves a GIT script alone"
   assert.strictEqual(stub.state.enableCalls, already);
 });
 
+test("gitMode refuses a non-numeric script key before any request, naming no value", async () => {
+  const before = stub.state.gqlRequests;
+  const secret = "b6p_g_notarealtokenbutshapedlikeone";
+  await assert.rejects(repoFor({ classid: "654015", seqnum: secret }).gitMode(), (e) => {
+    assert.strictEqual(e.name, "GitModeError");
+    assert.ok(!e.message.includes(secret), "the refusal does not quote the key");
+    return true;
+  });
+  assert.strictEqual(stub.state.gqlRequests, before, "nothing was sent");
+});
+
 test("ensureGitModeResult says whether this call did the switch", async () => {
   stub.addRepo("654015___7108", { mode: "WEBDAV" });
   const repo = repoFor(key("654015___7108"));

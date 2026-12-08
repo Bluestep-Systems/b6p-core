@@ -527,7 +527,10 @@ function pushContext(prompt, scriptId, version = "dev") {
       ? [{ id: "media-library" }]
       : [{ id: `${classid}___${seqnum}`, displayName: "MyScript" }];
   const csrfFetch = async (_url, init) => {
-    const id = /"id":"([^"]+)"/.exec(init.body)[1];
+    // Web 26.12.07.00 types `childId` `TopId!`: the id rides as a literal, never a `String!` variable.
+    const { query } = JSON.parse(init.body);
+    assert.doesNotMatch(query, /\$id: *String/);
+    const id = /parents\(childId: "([^"]+)"\)/.exec(query)[1];
     return new Response(JSON.stringify({ data: { parents: parents(id) } }), { status: 200 });
   };
   const rawFs = {
