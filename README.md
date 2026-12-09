@@ -85,6 +85,21 @@ between the local filesystem and the platform (the draft over git, `declarations
 | `apply`         | Apply the plan a `test` approved: the same manifest string and its key; never retried                                          |
 | `testThenApply` | `test`, ask `confirm` with the result, then `apply` with the same manifest and key                                             |
 
+`core.component` ([`ComponentService`](src/component/ComponentService.ts)) — build and publish of a BlueStep One
+custom component over the org's `/gql`. Every method takes the component's git URL
+(`https://<host>/git/component/<name>.git`); the platform builds and checks, the service only asks and reports:
+
+| Method               | Purpose                                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `build`              | Queue a build of `ref` (the platform's default: `draft`); with `wait`, poll until `SUCCEEDED` or `FAILED`       |
+| `status`             | The newest build of `sha`, or the newest build overall; `null` when nothing was ever built                      |
+| `publish`            | Publish the current draft; the platform refuses unless that exact commit has a `SUCCEEDED` build (never builds) |
+| `resolveComponentId` | The component's catalog id for an origin and repo name (`customComponents`), cached per service instance        |
+
+A platform refusal is thrown as `Err.ComponentOperationError` with the platform's own messages; an unknown repo name
+as `Err.ComponentNotFoundError` (with the names that exist); a wait that runs out as `Err.ComponentBuildTimeoutError`
+(the build goes on).
+
 `core.gateway` ([`GatewayService`](src/gateway/GatewayService.ts)) — web-global's gateway
 (`https://gateway.bluestep.net`), the origin for knowledge bases and marketplace repos. It
 holds the HTTP client, the git layer, `core.gateway.kb` (knowledge bases), `core.gateway.marketplace`

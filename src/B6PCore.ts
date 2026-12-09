@@ -26,6 +26,7 @@ import { ScriptService } from "./script/ScriptService";
 import { UpdateService } from "./update/UpdateService";
 import { GatewayService } from "./gateway/GatewayService";
 import { SchemaService } from "./schema/SchemaService";
+import { ComponentService } from "./component/ComponentService";
 import type { GatewaySignInStore, GatewayTokenSource, GatewayTokenStore } from "./providers";
 import { Gateway } from "./constants/Gateway";
 import { SettingsKeys } from "./constants/SettingsKeys";
@@ -205,6 +206,13 @@ export class B6PCore {
   readonly schema: SchemaService;
 
   /**
+   * Custom-component build and publish over the org's `/gql`: submit a build, read its state, publish the
+   * current draft.
+   * @lastreviewed null
+   */
+  readonly component: ComponentService;
+
+  /**
    * b6p as git's credential helper: answer git for the gateway and the tenant hosts script pulls
    * reached, and set that up in (or take it out of) the user's global git config.
    * @lastreviewed null
@@ -270,6 +278,9 @@ export class B6PCore {
     });
 
     this.schema = new SchemaService(platform);
+
+    // Components read no files and keep no store, so the shared half is the whole bundle.
+    this.component = new ComponentService(platform);
 
     // The gateway is a second origin that takes the same stored `b6pt_` token, but per request: it
     // reads it through a non-prompting accessor and never goes through `SessionManager`'s cookie

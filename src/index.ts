@@ -86,6 +86,11 @@ export { isOwnSourceDiagnostic, typeCheckErrorsOf } from "./script/ServerCompile
 export type { TypeCheckError } from "./script/ServerCompile";
 export type { AuditResult, DeployConfig, DeployTargetResult, PullResult } from "./script/ScriptService";
 
+// ─── Components ──────────────────────────────────────────────────────
+export { ComponentService } from "./component/ComponentService";
+export type { ComponentContext } from "./component/ComponentContext";
+export type { BuildDiagnostic, BuildState, ComponentBuildStatus, ComponentRef } from "./component/ComponentService";
+
 // ─── Schema apply ────────────────────────────────────────────────────
 export { SchemaService } from "./schema/SchemaService";
 export type { SchemaContext } from "./schema/SchemaContext";

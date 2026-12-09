@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `core.component` (`ComponentService`): build and publish a BlueStep One custom component without a browser, over the
+  org's `/gql` and the session core already holds (ClickUp 86bcd80mx). `build({ repoUrl, ref?, wait? })` queues a build
+  (`buildCustomComponent`) and can wait for its end state; `status({ repoUrl, sha? })` reads a build
+  (`customComponentBuild`); `publish({ repoUrl })` publishes the current draft (`publishCustomComponent`), which the
+  platform refuses unless that exact commit has a `SUCCEEDED` build. A component is named by its git URL
+  (`https://<host>/git/component/<name>.git`); its id is looked up in the `customComponents` catalog. Ids are written
+  into each document as string literals, so the calls work on servers before and after web 26.12.07.00 (`TopId`).
+  New errors: `Err.ComponentError`, `ComponentUrlError`, `ComponentNotFoundError`, `ComponentBuildTimeoutError`,
+  `ComponentOperationError`. New exported types: `ComponentContext`, `ComponentRef`, `ComponentBuildStatus`,
+  `BuildState`, `BuildDiagnostic`.
+
 ## [1.9.2] - 2026-12-08
 
 ### Fixed
