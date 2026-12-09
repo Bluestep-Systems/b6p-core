@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-09
+
 ### Added
 
 - `core.component` (`ComponentService`): build and publish a BlueStep One custom component without a browser, over the
