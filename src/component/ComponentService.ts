@@ -1,6 +1,7 @@
 import { graphQlString } from "@bluestep-systems/b6p-core-bsjs-git";
 import { ApiEndpoints, Http, MimeTypes } from "../constants";
 import { Err } from "../Err";
+import { redactTokenShapes } from "../gateway/GatewayToken";
 import type { ComponentContext } from "./ComponentContext";
 
 /**
@@ -49,22 +50,63 @@ export interface ComponentBuildStatus {
   componentRowVersion: number | null;
 }
 
+/**
+ * Options of {@link ComponentService.build}.
+ * @lastreviewed null
+ */
+export interface ComponentBuildOptions {
+  /** The component's git repo URL @lastreviewed null */
+  repoUrl: string;
+  /** Branch to build; omitted, the platform builds `draft` @lastreviewed null */
+  ref?: string;
+  /** Poll the build until it ends instead of returning the queued build @lastreviewed null */
+  wait?: boolean;
+  /**
+   * Time between two reads while waiting, in milliseconds (default 3_000). A value that is not a finite number of
+   * zero or more falls back to the default.
+   * @lastreviewed null
+   */
+  pollIntervalMs?: number;
+  /**
+   * How long to wait at most, in milliseconds (default 15 minutes). `0` ends the wait before the first read. A value
+   * that is not a finite number of zero or more falls back to the default. When it runs out the wait throws
+   * `Err.ComponentBuildTimeoutError`; the build is not cancelled.
+   * @lastreviewed null
+   */
+  timeoutMs?: number;
+  /**
+   * Ends the wait early: the pending sleep is dropped and the wait rejects with the signal's reason. The build is
+   * not cancelled.
+   * @lastreviewed null
+   */
+  signal?: AbortSignal;
+}
+
 /** A catalog row from the tenant's custom-component catalog. @lastreviewed null */
 interface CatalogEntry {
   topId: string;
   repoName: string | null;
 }
 
+/** One entry of a GraphQL response's `errors`, as far as this service reads it. @lastreviewed null */
+interface GqlErrorEntry {
+  message?: string;
+  extensions?: { code?: string; classification?: string };
+}
+
 /** The GraphQL response envelope: data and/or errors. @lastreviewed null */
 interface GqlEnvelope<T> {
-  data?: T;
-  errors?: { message: string }[];
+  data?: T | null;
+  errors?: GqlErrorEntry[];
 }
 
 /** The selection set requested for every `ComponentBuildStatus` answer. @lastreviewed null */
 const BUILD_STATUS_FIELDS = `buildId ref sha state
   diagnostics { severity file line column message }
   log entryUrl queuedAt finishedAt componentRowVersion`;
+
+/** What a component repo URL looks like, for the refusals that name it. @lastreviewed null */
+const EXPECTED_URL = "https://<host>/git/component/<name>.git";
 
 /**
  * Custom-component build and publish operations against the platform's GraphQL
@@ -86,6 +128,12 @@ const BUILD_STATUS_FIELDS = `buildId ref sha state
  * type, and a literal fits both. The id is the platform's own, read from its
  * catalog.
  *
+ * A failure of the operation itself is an `Err.ComponentError`: a refusal or a
+ * malformed answer is `ComponentOperationError`, an HTTP failure with no GraphQL
+ * answer is `ComponentHttpError`. Failures of the session underneath (no
+ * credentials, retries used up, a timeout) keep their own `Err.SessionError`
+ * classes. No message quotes a URL's user name, password, query or fragment.
+ *
  * Everything it needs arrives through the constructor as a
  * {@link ComponentContext} — unlike the script tree it reads no files and keeps
  * no store, so the shared bundle is the whole bundle.
@@ -101,9 +149,13 @@ export class ComponentService {
    * Parse a component git repo URL into its {@link ComponentRef}.
    *
    * Accepts `https://<host>/git/component/<name>.git` (the `.git` suffix and a
-   * trailing slash are optional) and nothing else — a non-https scheme, a
-   * script repo URL (`/git/script/...`) or a bare origin is refused, naming
-   * what was expected.
+   * trailing slash are optional). A user name and password in the URL are
+   * accepted and dropped: the session's own token is what signs in. Refused: a
+   * non-https scheme, any other path (a script repo URL, a bare origin), a query
+   * or a fragment, and a name with a percent-escape.
+   *
+   * No refusal quotes the user name, password, query or fragment, and a value
+   * that is not a URL at all is not quoted: either may be a pasted secret.
    * @throws Err.ComponentUrlError when the URL is not a component repo URL
    * @lastreviewed null
    */
@@ -112,23 +164,25 @@ export class ComponentService {
     try {
       url = new URL(repoUrl);
     } catch {
-      throw new Err.ComponentUrlError(
-        `Not a component repo URL: "${repoUrl}" is not a URL (expected https://<host>/git/component/<name>.git)`
-      );
+      throw new Err.ComponentUrlError(`Not a component repo URL: the value is not a URL (expected ${EXPECTED_URL})`);
     }
+    // What a refusal may show: scheme, host and path. Never the user name, password, query or fragment.
+    const shown = redactTokenShapes(`${url.protocol}//${url.host}${url.pathname}`);
     // Only https gives a usable origin: ssh/git/file URLs have origin "null",
     // and http would carry the session token in the clear.
     if (url.protocol !== "https:") {
       throw new Err.ComponentUrlError(
-        `Not a component repo URL: ${repoUrl} uses ${url.protocol.replace(/:$/, "")} ` +
-          `(expected https://<host>/git/component/<name>.git)`
+        `Not a component repo URL: ${shown} uses ${url.protocol.replace(/:$/, "")} (expected ${EXPECTED_URL})`
+      );
+    }
+    if (url.search !== "" || url.hash !== "") {
+      throw new Err.ComponentUrlError(
+        `Not a component repo URL: ${shown} carries a query or a fragment (expected ${EXPECTED_URL})`
       );
     }
     const match = /^\/git\/component\/([^/]+?)(\.git)?\/?$/.exec(url.pathname);
-    if (!match || match[1] === ".git") {
-      throw new Err.ComponentUrlError(
-        `Not a component repo URL: ${repoUrl} (expected https://<host>/git/component/<name>.git)`
-      );
+    if (!match || match[1] === ".git" || match[1] === "." || match[1] === ".." || match[1].includes("%")) {
+      throw new Err.ComponentUrlError(`Not a component repo URL: ${shown} (expected ${EXPECTED_URL})`);
     }
     return { origin: url.origin, repoName: match[1] };
   }
@@ -140,21 +194,17 @@ export class ComponentService {
    * succeeded build of that commit.
    *
    * With `wait`, polls the build until it reaches a terminal state and returns
-   * that instead; a timeout throws with the last observed state named.
+   * that instead. A `FAILED` build is returned, not thrown. See
+   * {@link ComponentBuildOptions} for the wait's limits.
+   * @throws Err.ComponentBuildTimeoutError when the wait runs out; the build is not cancelled
    * @lastreviewed null
    */
-  async build(opts: {
-    repoUrl: string;
-    ref?: string;
-    wait?: boolean;
-    /** Poll spacing while waiting; tests inject 0 @lastreviewed null */
-    pollIntervalMs?: number;
-    /** Overall wait budget; elapsed throws rather than polling forever @lastreviewed null */
-    timeoutMs?: number;
-  }): Promise<ComponentBuildStatus> {
+  async build(opts: ComponentBuildOptions): Promise<ComponentBuildStatus> {
     const component = ComponentService.parseRepoUrl(opts.repoUrl);
     const id = await this.resolveComponentId(component);
     return this.evictingOnRefusal(component, async () => {
+      // Sent with the session's normal retries: a submit is idempotent per commit, so a repeat after a lost answer
+      // returns the build the first one queued.
       const submitted = ComponentService.requireResult(
         "buildCustomComponent",
         (
@@ -168,7 +218,7 @@ export class ComponentService {
       if (!opts.wait || submitted.state === "SUCCEEDED" || submitted.state === "FAILED") {
         return submitted;
       }
-      return this.waitForBuild(component, id, submitted, opts.pollIntervalMs, opts.timeoutMs);
+      return this.waitForBuild(component, id, submitted, opts.pollIntervalMs, opts.timeoutMs, opts.signal);
     });
   }
 
@@ -188,8 +238,12 @@ export class ComponentService {
    * Publish the component's current draft. The platform requires a SUCCEEDED
    * build of exactly the draft's current commit — publish never builds — and
    * answers the published build. A refusal (no build, stale build, artifact
-   * aged out) arrives as a GraphQL error and is thrown with the platform's own
-   * explanation.
+   * aged out, no permission) arrives as a GraphQL error and is thrown with the
+   * platform's own explanation and codes.
+   *
+   * The request is sent once, never repeated: the draft can move between two
+   * tries, and a second try would then act on another commit than the first. A
+   * transport failure here means the outcome is unknown; {@link status} tells.
    * @lastreviewed null
    */
   async publish(opts: { repoUrl: string }): Promise<ComponentBuildStatus> {
@@ -202,7 +256,8 @@ export class ComponentService {
           await this.gql<{ publishCustomComponent: ComponentBuildStatus }>(
             component.origin,
             `mutation Publish { publishCustomComponent(id: ${graphQlString(id)}) { ${BUILD_STATUS_FIELDS} } }`,
-            {}
+            {},
+            0
           )
         ).publishCustomComponent
       )
@@ -219,15 +274,20 @@ export class ComponentService {
    * @lastreviewed null
    */
   async resolveComponentId(ref: ComponentRef): Promise<string> {
-    // This is a public entry point that takes the ref directly, so the https
-    // guarantee parseRepoUrl gives the other operations must be re-established
-    // here: a plaintext origin would carry the bearer token in the clear.
-    if (!/^https:\/\//.test(ref.origin)) {
-      throw new Err.ComponentUrlError(
-        `Not a component origin: ${ref.origin} (expected https://<host>; the session token is never sent over a non-https origin)`
-      );
+    // This is a public entry point that takes the ref directly, so what parseRepoUrl guarantees the other
+    // operations is re-established here: https only (a plaintext origin would carry the session's token in the
+    // clear), and the bare origin, with no user name, password or path. The value is not quoted in the refusal.
+    let origin: string;
+    try {
+      const url = new URL(ref.origin);
+      if (url.protocol !== "https:") {
+        throw new Error("not https");
+      }
+      origin = url.origin;
+    } catch {
+      throw new Err.ComponentUrlError("Not a component origin (expected https://<host>)");
     }
-    const cacheKey = `${ref.origin}|${ref.repoName}`;
+    const cacheKey = `${origin}|${ref.repoName}`;
     const cached = this.idCache.get(cacheKey);
     if (cached) {
       return cached;
@@ -236,7 +296,7 @@ export class ComponentService {
       "customComponents",
       (
         await this.gql<{ customComponents: CatalogEntry[] }>(
-          ref.origin,
+          origin,
           `query Catalog { customComponents { topId repoName } }`,
           {}
         )
@@ -244,8 +304,11 @@ export class ComponentService {
     );
     const hit = catalog.find((c) => c.repoName === ref.repoName);
     if (!hit) {
-      const known = catalog.map((c) => c.repoName).filter((n): n is string => n !== null);
+      const known = catalog.map((c) => c.repoName).filter((n): n is string => typeof n === "string");
       throw new Err.ComponentNotFoundError(ref.repoName, known);
+    }
+    if (typeof hit.topId !== "string" || hit.topId === "") {
+      throw new Err.ComponentOperationError([`The platform's catalog row for ${ref.repoName} carries no id`]);
     }
     this.idCache.set(cacheKey, hit.topId);
     return hit.topId;
@@ -255,6 +318,14 @@ export class ComponentService {
    * Poll `customComponentBuild` for the submitted build's sha until it reports
    * a terminal state. Progress goes to the logger per observed transition, not
    * per poll, so a quiet build logs twice rather than two hundred times.
+   *
+   * The platform answers the newest build of the sha. A build id other than the
+   * one being watched is therefore a newer build of the same commit (someone
+   * submitted it again, after a failure): the wait moves to that one.
+   *
+   * A read that fails in transport (a 5xx with no GraphQL answer, the session's
+   * retries used up, a timeout) does not end the wait: the build goes on, so
+   * the next read is tried, up to {@link MAX_FAILED_READS} in a row.
    * @lastreviewed null
    */
   private async waitForBuild(
@@ -262,7 +333,8 @@ export class ComponentService {
     id: string,
     submitted: ComponentBuildStatus,
     pollIntervalMs = ComponentService.DEFAULT_POLL_INTERVAL_MS,
-    timeoutMs = ComponentService.DEFAULT_BUILD_TIMEOUT_MS
+    timeoutMs = ComponentService.DEFAULT_BUILD_TIMEOUT_MS,
+    signal?: AbortSignal
   ): Promise<ComponentBuildStatus> {
     // A NaN or infinite budget would otherwise never reach the deadline.
     const budget = Number.isFinite(timeoutMs) && timeoutMs >= 0 ? timeoutMs : ComponentService.DEFAULT_BUILD_TIMEOUT_MS;
@@ -271,32 +343,46 @@ export class ComponentService {
         ? pollIntervalMs
         : ComponentService.DEFAULT_POLL_INTERVAL_MS;
     const deadline = Date.now() + budget;
+    let buildId = submitted.buildId;
     let lastState: BuildState = submitted.state;
-    this.ctx.logger.info(`Build ${submitted.buildId} of ${component.repoName}@${submitted.sha}: ${lastState}`);
+    let failedReads = 0;
+    this.ctx.logger.info(`Build ${buildId} of ${component.repoName}@${submitted.sha}: ${lastState}`);
     for (;;) {
+      signal?.throwIfAborted();
       const remaining = deadline - Date.now();
       if (remaining <= 0) {
-        throw new Err.ComponentBuildTimeoutError(
-          component.repoName,
-          submitted.sha,
-          submitted.buildId,
-          lastState,
-          budget
-        );
+        throw new Err.ComponentBuildTimeoutError(component.repoName, submitted.sha, buildId, lastState, budget);
       }
-      // Clamped so the last sleep ends at the deadline and is followed by one
-      // final poll rather than overshooting by a whole interval.
-      await new Promise((resolve) => setTimeout(resolve, Math.min(interval, remaining)));
-      const current = await this.fetchStatus(component.origin, id, submitted.sha);
-      if (!current || current.buildId !== submitted.buildId) {
-        // null: the read raced the new record. A different buildId: an older
-        // build of the same sha (a resubmit after FAILED creates a new one).
-        // Either way, keep polling for the build that was submitted.
+      // Clamped so the last sleep ends at the deadline and is followed by one final poll rather than overshooting
+      // by a whole interval, and to the longest delay a timer takes (a longer one fires at once).
+      await ComponentService.sleep(Math.min(interval, remaining, ComponentService.MAX_TIMER_MS), signal);
+      let current: ComponentBuildStatus | null;
+      try {
+        current = await this.fetchStatus(component.origin, id, submitted.sha);
+        failedReads = 0;
+      } catch (e) {
+        if (!ComponentService.isTransportFailure(e) || ++failedReads > ComponentService.MAX_FAILED_READS) {
+          throw e;
+        }
+        this.ctx.logger.warn(
+          `Reading build ${buildId} failed (${failedReads} in a row), reading again: ${ComponentService.firstLine(e)}`
+        );
         continue;
       }
-      if (current.state !== lastState) {
+      if (!current) {
+        // The read raced the new record; read again.
+        continue;
+      }
+      if (current.buildId !== buildId) {
+        this.ctx.logger.info(
+          `Build ${buildId} of ${component.repoName}@${current.sha} was replaced by build ${current.buildId}; waiting on that one`
+        );
+        buildId = current.buildId;
         lastState = current.state;
-        this.ctx.logger.info(`Build ${current.buildId} of ${component.repoName}@${current.sha}: ${lastState}`);
+        this.ctx.logger.info(`Build ${buildId} of ${component.repoName}@${current.sha}: ${lastState}`);
+      } else if (current.state !== lastState) {
+        lastState = current.state;
+        this.ctx.logger.info(`Build ${buildId} of ${component.repoName}@${current.sha}: ${lastState}`);
       }
       if (current.state === "SUCCEEDED" || current.state === "FAILED") {
         return current;
@@ -320,41 +406,75 @@ export class ComponentService {
 
   /**
    * POST one GraphQL operation to the origin's `/gql` through the managed
-   * session (`csrfFetch`), throwing on an HTTP failure or any GraphQL error —
-   * the platform's refusal text is the message a consumer shows.
+   * session (`csrfFetch`) and return its `data`.
+   *
+   * The body is read before the status: the platform sends its GraphQL errors
+   * with a non-200 status too (an internal error is a 500 with `errors`), and
+   * those are the platform's answer, not a transport failure.
+   * @param retries Passed to the session manager's retrying fetch; `0` for a request that must not be repeated
+   * @throws Err.ComponentOperationError with the platform's messages and codes on any GraphQL error, and with this
+   * client's own diagnosis on a 200 that is no GraphQL answer
+   * @throws Err.ComponentHttpError on a non-OK answer that carries no GraphQL errors
    * @lastreviewed null
    */
-  private async gql<T>(origin: string, query: string, variables: Record<string, unknown>): Promise<T> {
-    const response = await this.ctx.sessionManager.csrfFetch(new URL(ApiEndpoints.GQL, origin), {
-      method: Http.Methods.POST,
-      headers: {
-        [Http.Headers.CONTENT_TYPE]: MimeTypes.APPLICATION_JSON,
-      },
-      body: JSON.stringify({ query, variables }),
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Err.HttpResponseError(`Component operation failed: ${response.status} ${text.slice(0, 1_000)}`);
+  private async gql<T>(
+    origin: string,
+    query: string,
+    variables: Record<string, unknown>,
+    retries?: number
+  ): Promise<T> {
+    if (retries === 0) {
+      // A request that must not be repeated cannot lean on csrfFetch's retry to recover a stale session. Fetching
+      // the CSRF token first logs in when the session has expired, so the one POST finds a live session.
+      await this.ctx.sessionManager.fetch(new URL(ApiEndpoints.CSRF_TOKEN, origin));
     }
-    let json: GqlEnvelope<T>;
+    const response = await this.ctx.sessionManager.csrfFetch(
+      new URL(ApiEndpoints.GQL, origin),
+      {
+        method: Http.Methods.POST,
+        headers: {
+          [Http.Headers.CONTENT_TYPE]: MimeTypes.APPLICATION_JSON,
+        },
+        body: JSON.stringify({ query, variables }),
+      },
+      retries
+    );
+    const text = await response.text();
+    let parsed: unknown;
+    let isJson = true;
     try {
-      json = (await response.json()) as GqlEnvelope<T>;
+      parsed = JSON.parse(text);
     } catch {
+      isJson = false;
+    }
+    // `null`, arrays and primitives parse as valid JSON but are no envelope.
+    const envelope =
+      isJson && typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+        ? (parsed as GqlEnvelope<T>)
+        : undefined;
+    if (envelope && Array.isArray(envelope.errors) && envelope.errors.length > 0) {
+      const messages = envelope.errors.map((e) =>
+        typeof e?.message === "string" && e.message !== "" ? e.message : "The platform sent an error with no message"
+      );
+      const codes = envelope.errors
+        .map((e) => e?.extensions?.code ?? e?.extensions?.classification)
+        .filter((c): c is string => typeof c === "string");
+      throw new Err.ComponentOperationError(messages, { fromPlatform: true, codes: [...new Set(codes)] });
+    }
+    if (!response.ok) {
+      throw new Err.ComponentHttpError(response.status, redactTokenShapes(text.slice(0, 300)));
+    }
+    if (!isJson) {
       // A 200 that isn't JSON is a proxy or login page, not a GraphQL answer.
       throw new Err.ComponentOperationError(["The platform answered 200 with a body that is not JSON"]);
     }
-    // `null` and primitives parse as valid JSON; reading .errors off them would
-    // throw a raw TypeError instead of the ComponentError this method promises.
-    if (json === null || typeof json !== "object") {
+    if (!envelope) {
       throw new Err.ComponentOperationError(["The platform answered 200 with a body that is not a GraphQL envelope"]);
     }
-    if (json.errors?.length) {
-      throw new Err.ComponentOperationError(json.errors.map((e) => e.message));
-    }
-    if (json.data == null) {
+    if (envelope.data === null || envelope.data === undefined) {
       throw new Err.ComponentOperationError(["The platform answered neither data nor errors"]);
     }
-    return json.data;
+    return envelope.data;
   }
 
   /**
@@ -363,7 +483,7 @@ export class ComponentService {
    * @lastreviewed null
    */
   private static requireResult<T>(field: string, value: T | null | undefined): T {
-    if (value == null) {
+    if (value === null || value === undefined) {
       throw new Err.ComponentOperationError([`The platform answered without a ${field} result`]);
     }
     return value;
@@ -374,17 +494,65 @@ export class ComponentService {
    * catalog id first — a component deleted and recreated under the same repo
    * name gets a new id, and a stale entry would otherwise refuse forever in a
    * long-lived service (the VS Code extension holds one for the whole session).
+   * Only a refusal the platform sent evicts; a malformed answer says nothing
+   * about the id.
    * @lastreviewed null
    */
   private async evictingOnRefusal<T>(component: ComponentRef, op: () => Promise<T>): Promise<T> {
     try {
       return await op();
     } catch (e) {
-      if (e instanceof Err.ComponentOperationError) {
+      if (e instanceof Err.ComponentOperationError && e.fromPlatform) {
         this.idCache.delete(`${component.origin}|${component.repoName}`);
       }
       throw e;
     }
+  }
+
+  /**
+   * Whether a failed status read says nothing about the build: the answer never arrived or came from something in
+   * front of the platform.
+   * @lastreviewed null
+   */
+  private static isTransportFailure(e: unknown): boolean {
+    return (
+      (e instanceof Err.ComponentHttpError && e.status >= 500) ||
+      e instanceof Err.RetryAttemptsExhaustedError ||
+      e instanceof Err.RequestTimeoutError
+    );
+  }
+
+  /**
+   * The first line of an error's message, with anything shaped like a token masked: a session error's message can
+   * be a whole stack.
+   * @lastreviewed null
+   */
+  private static firstLine(e: unknown): string {
+    const message = e instanceof Error ? e.message : String(e);
+    return redactTokenShapes(message.split("\n")[0]);
+  }
+
+  /**
+   * Wait `ms`, or reject with the signal's reason as soon as it aborts. The timer is cleared on abort and the
+   * listener removed when the timer fires, so nothing is left behind either way.
+   * @lastreviewed null
+   */
+  private static sleep(ms: number, signal?: AbortSignal): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason);
+        return;
+      }
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        reject(signal?.reason);
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
   }
 
   /** Poll spacing while waiting on a build. @lastreviewed null */
@@ -397,4 +565,10 @@ export class ComponentService {
    * @lastreviewed null
    */
   private static readonly DEFAULT_BUILD_TIMEOUT_MS = 15 * 60_000;
+
+  /** The longest delay `setTimeout` takes; a longer one fires after 1 ms. @lastreviewed null */
+  private static readonly MAX_TIMER_MS = 2_147_483_647;
+
+  /** How many status reads in a row may fail in transport before the wait gives up. @lastreviewed null */
+  private static readonly MAX_FAILED_READS = 5;
 }

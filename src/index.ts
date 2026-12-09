@@ -89,7 +89,13 @@ export type { AuditResult, DeployConfig, DeployTargetResult, PullResult } from "
 // ─── Components ──────────────────────────────────────────────────────
 export { ComponentService } from "./component/ComponentService";
 export type { ComponentContext } from "./component/ComponentContext";
-export type { BuildDiagnostic, BuildState, ComponentBuildStatus, ComponentRef } from "./component/ComponentService";
+export type {
+  BuildDiagnostic,
+  BuildState,
+  ComponentBuildOptions,
+  ComponentBuildStatus,
+  ComponentRef,
+} from "./component/ComponentService";
 
 // ─── Schema apply ────────────────────────────────────────────────────
 export { SchemaService } from "./schema/SchemaService";

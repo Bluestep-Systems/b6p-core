@@ -1819,8 +1819,8 @@ export namespace Err {
 
   /**
    * Error thrown when a waited-on build reaches the wait budget without
-   * reporting a terminal state. The build keeps running on the platform — only
-   * the wait ends.
+   * reporting a terminal state. Only the wait ends: the build is not cancelled.
+   * `buildId` and `lastState` are those of the build last watched.
    * @lastreviewed null
    */
   export class ComponentBuildTimeoutError extends ComponentError {
@@ -1831,9 +1831,10 @@ export namespace Err {
       public readonly lastState: BuildState,
       public readonly timeoutMs: number
     ) {
+      const waited = timeoutMs < 1_000 ? `${timeoutMs}ms` : `${Math.round(timeoutMs / 1_000)}s`;
       super(
-        `Build ${buildId} of ${repoName}@${sha} still ${lastState} after ${Math.round(timeoutMs / 1_000)}s — ` +
-          `the build continues on the platform; only this wait ended`
+        `Build ${buildId} of ${repoName}@${sha} still ${lastState} after ${waited} — ` +
+          `only this wait ended; the build was not cancelled`
       );
       this.name = "ComponentBuildTimeoutError";
     }
@@ -1841,18 +1842,42 @@ export namespace Err {
 
   /**
    * Error thrown when a component GraphQL operation does not produce a result.
-   * For a platform refusal, `messages` carries the platform's own GraphQL error
-   * messages verbatim — a publish refusal, for example, says exactly what gate
-   * failed. For a malformed answer (a non-JSON body, a non-object envelope,
-   * `data: null`, a missing root field) the message is this client's own
-   * diagnosis — so a consumer must not present every message as
-   * server-provided text.
+   *
+   * With `fromPlatform` true the platform refused: `messages` carries its own GraphQL error messages verbatim (a
+   * publish refusal says exactly what gate failed) and `codes` their `extensions.code` values (`FORBIDDEN`, for
+   * one), without repeats. With `fromPlatform` false the answer was malformed (a non-JSON body, a non-object
+   * envelope, `data: null`, a missing root field) and the message is this client's own diagnosis: the outcome of
+   * the operation is then unknown, and a consumer must not present the message as the platform's.
    * @lastreviewed null
    */
   export class ComponentOperationError extends ComponentError {
-    constructor(public readonly messages: string[]) {
+    /** Whether the platform sent the messages; false for this client's own diagnosis. @lastreviewed null */
+    readonly fromPlatform: boolean;
+    /** The platform's error codes, without repeats; empty when it sent none. @lastreviewed null */
+    readonly codes: readonly string[];
+    constructor(
+      public readonly messages: string[],
+      detail: { fromPlatform?: boolean; codes?: readonly string[] } = {}
+    ) {
       super(messages.join("\n"));
       this.name = "ComponentOperationError";
+      this.fromPlatform = detail.fromPlatform === true;
+      this.codes = detail.codes ?? [];
+    }
+  }
+
+  /**
+   * Error thrown when a component operation's answer is a non-OK HTTP status with no GraphQL errors in it: a proxy
+   * or gateway page, not the platform's answer. The outcome of the operation is unknown.
+   * @lastreviewed null
+   */
+  export class ComponentHttpError extends ComponentError {
+    constructor(
+      public readonly status: number,
+      bodyStart: string
+    ) {
+      super(`The platform answered HTTP ${status} with no GraphQL answer` + (bodyStart ? `: ${bodyStart}` : ""));
+      this.name = "ComponentHttpError";
     }
   }
 }

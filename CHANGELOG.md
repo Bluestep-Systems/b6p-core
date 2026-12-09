@@ -15,10 +15,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`customComponentBuild`); `publish({ repoUrl })` publishes the current draft (`publishCustomComponent`), which the
   platform refuses unless that exact commit has a `SUCCEEDED` build. A component is named by its git URL
   (`https://<host>/git/component/<name>.git`); its id is looked up in the `customComponents` catalog. Ids are written
-  into each document as string literals, so the calls work on servers before and after web 26.12.07.00 (`TopId`).
+  into each document as string literals, which web 26.12.07.00 (`TopId`) and the servers before it both take.
+  While waiting, `build` follows a newer build of the same commit, reads again after a status read that failed in
+  transport (up to five in a row) and ends early on its `signal`. `publish` is sent once, never repeated. A refusal
+  carries the platform's messages and codes (`ComponentOperationError.fromPlatform`, `.codes`), also when it comes
+  with a non-200 status. No error message quotes a URL's user name, password, query or fragment.
   New errors: `Err.ComponentError`, `ComponentUrlError`, `ComponentNotFoundError`, `ComponentBuildTimeoutError`,
-  `ComponentOperationError`. New exported types: `ComponentContext`, `ComponentRef`, `ComponentBuildStatus`,
-  `BuildState`, `BuildDiagnostic`.
+  `ComponentOperationError`, `ComponentHttpError`. New exported types: `ComponentContext`, `ComponentRef`,
+  `ComponentBuildOptions`, `ComponentBuildStatus`, `BuildState`, `BuildDiagnostic`.
 
 ## [1.9.2] - 2026-12-08
 

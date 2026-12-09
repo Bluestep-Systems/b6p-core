@@ -96,9 +96,25 @@ custom component over the org's `/gql`. Every method takes the component's git U
 | `publish`            | Publish the current draft; the platform refuses unless that exact commit has a `SUCCEEDED` build (never builds) |
 | `resolveComponentId` | The component's catalog id for an origin and repo name (`customComponents`), cached per service instance        |
 
-A platform refusal is thrown as `Err.ComponentOperationError` with the platform's own messages; an unknown repo name
-as `Err.ComponentNotFoundError` (with the names that exist); a wait that runs out as `Err.ComponentBuildTimeoutError`
-(the build goes on).
+What it throws, all `Err.ComponentError`:
+
+| Error                        | When                                                                                                                                                                                                             |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ComponentOperationError`    | `fromPlatform: true`: the platform refused; `messages` are its own and `codes` its `extensions.code` values (`FORBIDDEN`, …). `fromPlatform: false`: the answer was malformed, and the outcome is unknown         |
+| `ComponentHttpError`         | A non-OK HTTP answer with no GraphQL errors in it (a proxy page); carries `status`. The outcome is unknown                                                                                                       |
+| `ComponentNotFoundError`     | The repo name is not in the catalog; carries the names that are                                                                                                                                                  |
+| `ComponentBuildTimeoutError` | The wait ran out. Only the wait ends; the build is not cancelled                                                                                                                                                 |
+| `ComponentUrlError`          | Not a component repo URL. No message quotes a URL's user name, password, query or fragment                                                                                                                       |
+
+Failures of the session underneath (`Err.SessionError`: no credentials, retries used up, a timeout) are thrown as they
+are. While waiting, `build`:
+
+- follows a newer build of the same commit when someone submits it again;
+- reads again after a status read that failed in transport (a 5xx, retries used up, a timeout), up to five in a row;
+- ends early when its `signal` aborts.
+
+`publish` is sent once and never repeated; when its answer is lost, read `status` to see what happened. `build` keeps
+the session's retries (a submit is idempotent per commit).
 
 `core.gateway` ([`GatewayService`](src/gateway/GatewayService.ts)) — web-global's gateway
 (`https://gateway.bluestep.net`), the origin for knowledge bases and marketplace repos. It

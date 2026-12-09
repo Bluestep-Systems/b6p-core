@@ -21,21 +21,37 @@ const REPO_URL = "https://config.example.net/git/component/revenue-tile.git";
  * Build a ComponentService over a fake context whose csrfFetch answers from
  * `bodies` in order (each entry is the parsed JSON the GraphQL endpoint
  * returns; the last entry repeats). Returns { service, calls } where each call
- * records { url, query, variables }. Like web 26.12.07.00, it refuses a document
- * that declares an id variable as String or ID.
+ * records { url, query, variables, retries }. An entry can also be
+ * { __throw: error } (csrfFetch throws it), { __httpStatus, __text | __json }
+ * (a non-OK answer) or { __rawBody } (a 200 with that text). `warmups` lists the
+ * plain fetches (the CSRF warm-up), `logs` the logger's info and warn lines.
+ * Like web 26.12.07.00, it refuses a document that declares an id variable as
+ * String or ID.
  */
 function makeService(bodies) {
   const calls = [];
+  const warmups = [];
+  const logs = [];
   const noop = () => {};
   const ctx = {
-    logger: { debug: noop, info: noop, warn: noop, error: noop },
+    logger: {
+      debug: noop,
+      info: (m) => logs.push(`info ${m}`),
+      warn: (m) => logs.push(`warn ${m}`),
+      error: noop,
+    },
     prompt: { info: noop, error: noop },
     progress: { withProgress: async (tasks) => Promise.all(tasks.map((t) => t())) },
     fs: {},
     sessionManager: {
-      csrfFetch: async (url, init) => {
+      // The CSRF warm-up a request sent with retries 0 makes first.
+      fetch: async (url) => {
+        warmups.push(String(url));
+        return new Response("csrf", { status: 200 });
+      },
+      csrfFetch: async (url, init, retries) => {
         const parsed = JSON.parse(init.body);
-        calls.push({ url: String(url), query: parsed.query, variables: parsed.variables });
+        calls.push({ url: String(url), query: parsed.query, variables: parsed.variables, retries });
         // Web 26.12.07.00 types id slots TopId and refuses an id variable declared String or ID.
         if (/\$\w*[iI]d\w*\s*:\s*\[?\s*(String|ID)\b/.test(parsed.query)) {
           return new Response(
@@ -44,8 +60,12 @@ function makeService(bodies) {
           );
         }
         const body = bodies[Math.min(calls.length - 1, bodies.length - 1)];
+        if (body.__throw) {
+          throw body.__throw;
+        }
         if (body.__httpStatus) {
-          return new Response(body.__text ?? "server error", { status: body.__httpStatus });
+          const text = body.__json !== undefined ? JSON.stringify(body.__json) : (body.__text ?? "server error");
+          return new Response(text, { status: body.__httpStatus });
         }
         if (body.__rawBody !== undefined) {
           return new Response(body.__rawBody, { status: 200 });
@@ -55,7 +75,7 @@ function makeService(bodies) {
     },
     isDebugMode: () => false,
   };
-  return { service: new ComponentService(ctx), calls };
+  return { service: new ComponentService(ctx), calls, warmups, logs };
 }
 
 function buildStatus(overrides) {
@@ -287,19 +307,151 @@ test("build with wait throws ComponentBuildTimeoutError when the budget elapses"
   );
 });
 
-test("build with wait skips a stale terminal build of the same sha", async () => {
-  // A resubmit after FAILED creates a new build; a poll racing the new record
-  // can serve the old FAILED one. It must be skipped, not returned.
-  const stale = buildStatus({ buildId: "b-old", state: "FAILED" });
-  const { service } = makeService([
+test("build with wait follows a newer build of the same commit instead of waiting on the replaced one", async () => {
+  // The platform answers the newest build of the sha. After a resubmit every read names the new
+  // build; the wait must move to it, not poll for the old id until the budget runs out.
+  const { service, calls, logs } = makeService([
     CATALOG,
-    { data: { buildCustomComponent: buildStatus({ buildId: "b-new", state: "QUEUED" }) } },
-    { data: { customComponentBuild: stale } },
-    { data: { customComponentBuild: buildStatus({ buildId: "b-new", state: "SUCCEEDED" }) } },
+    { data: { buildCustomComponent: buildStatus({ buildId: "b-1", state: "QUEUED" }) } },
+    { data: { customComponentBuild: buildStatus({ buildId: "b-2", state: "RUNNING" }) } },
+    { data: { customComponentBuild: buildStatus({ buildId: "b-2", state: "SUCCEEDED" }) } },
   ]);
   const result = await service.build({ repoUrl: REPO_URL, wait: true, pollIntervalMs: 0, timeoutMs: 5_000 });
-  assert.strictEqual(result.buildId, "b-new");
+  assert.strictEqual(result.buildId, "b-2");
   assert.strictEqual(result.state, "SUCCEEDED");
+  assert.strictEqual(calls.length, 4, "no extra polls");
+  assert.ok(
+    logs.some((l) => /Build b-1 .* was replaced by build b-2/.test(l)),
+    logs.join(" | ")
+  );
+});
+
+test("build with wait returns the newer build even when it already failed", async () => {
+  const { service } = makeService([
+    CATALOG,
+    { data: { buildCustomComponent: buildStatus({ buildId: "b-1", state: "RUNNING" }) } },
+    { data: { customComponentBuild: buildStatus({ buildId: "b-2", state: "FAILED" }) } },
+  ]);
+  const result = await service.build({ repoUrl: REPO_URL, wait: true, pollIntervalMs: 0, timeoutMs: 5_000 });
+  assert.strictEqual(result.buildId, "b-2");
+  assert.strictEqual(result.state, "FAILED");
+});
+
+test("build with wait reads again after a 5xx, a used-up retry or a timeout on a status read", async () => {
+  const { service, calls, logs } = makeService([
+    CATALOG,
+    { data: { buildCustomComponent: buildStatus({ state: "QUEUED" }) } },
+    { __httpStatus: 502, __text: "<html>bad gateway</html>" },
+    { __throw: new Err.RetryAttemptsExhaustedError("fetch failed\n    at stack line") },
+    { __throw: new Err.RequestTimeoutError() },
+    { data: { customComponentBuild: buildStatus({ state: "SUCCEEDED" }) } },
+  ]);
+  const result = await service.build({ repoUrl: REPO_URL, wait: true, pollIntervalMs: 0, timeoutMs: 5_000 });
+  assert.strictEqual(result.state, "SUCCEEDED");
+  assert.strictEqual(calls.length, 6);
+  const warnings = logs.filter((l) => l.startsWith("warn "));
+  assert.strictEqual(warnings.length, 3);
+  assert.ok(!warnings.join("\n").includes("stack line"), "only the first line of a session error is logged");
+});
+
+test("build with wait gives up after six failed status reads in a row, with the last error", async () => {
+  const { service, calls } = makeService([
+    CATALOG,
+    { data: { buildCustomComponent: buildStatus({ state: "QUEUED" }) } },
+    { __httpStatus: 503, __text: "unavailable" },
+  ]);
+  await assert.rejects(
+    service.build({ repoUrl: REPO_URL, wait: true, pollIntervalMs: 0, timeoutMs: 5_000 }),
+    (e) => e instanceof Err.ComponentHttpError && e.status === 503
+  );
+  assert.strictEqual(calls.length, 2 + 6, "five retried reads, the sixth ends the wait");
+});
+
+test("build with wait does not read again after a refusal or a 4xx", async () => {
+  const refused = makeService([
+    CATALOG,
+    { data: { buildCustomComponent: buildStatus({ state: "QUEUED" }) } },
+    { errors: [{ message: "id names no custom component.", extensions: { code: "NOT_FOUND" } }] },
+  ]);
+  await assert.rejects(
+    refused.service.build({ repoUrl: REPO_URL, wait: true, pollIntervalMs: 0, timeoutMs: 5_000 }),
+    Err.ComponentOperationError
+  );
+  assert.strictEqual(refused.calls.length, 3);
+  const notFound = makeService([
+    CATALOG,
+    { data: { buildCustomComponent: buildStatus({ state: "QUEUED" }) } },
+    { __httpStatus: 404, __text: "nope" },
+  ]);
+  await assert.rejects(
+    notFound.service.build({ repoUrl: REPO_URL, wait: true, pollIntervalMs: 0, timeoutMs: 5_000 }),
+    (e) => e instanceof Err.ComponentHttpError && e.status === 404
+  );
+  assert.strictEqual(notFound.calls.length, 3);
+});
+
+test("build with wait: an aborted signal ends the wait with the signal's reason and leaves no timer", async () => {
+  const { service, calls } = makeService([
+    CATALOG,
+    { data: { buildCustomComponent: buildStatus({ state: "QUEUED" }) } },
+    { data: { customComponentBuild: buildStatus({ state: "RUNNING" }) } },
+  ]);
+  const controller = new AbortController();
+  const reason = new Error("user gave up");
+  const waiting = service.build({
+    repoUrl: REPO_URL,
+    wait: true,
+    pollIntervalMs: 60_000,
+    timeoutMs: 600_000,
+    signal: controller.signal,
+  });
+  setTimeout(() => controller.abort(reason), 20);
+  await assert.rejects(waiting, (e) => e === reason);
+  assert.strictEqual(calls.length, 2, "aborted during the first sleep: no status read");
+});
+
+test("build with wait: a poll interval longer than a timer can hold does not poll flat out", async () => {
+  const { service, calls } = makeService([
+    CATALOG,
+    { data: { buildCustomComponent: buildStatus({ state: "QUEUED" }) } },
+    { data: { customComponentBuild: buildStatus({ state: "RUNNING" }) } },
+  ]);
+  const controller = new AbortController();
+  const waiting = service.build({
+    repoUrl: REPO_URL,
+    wait: true,
+    pollIntervalMs: 3_000_000_000,
+    timeoutMs: 4_000_000_000,
+    signal: controller.signal,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  controller.abort(new Error("stop"));
+  await assert.rejects(waiting, /stop/);
+  assert.strictEqual(calls.length, 2, "no status read in 60 ms: the sleep was clamped, not cut to 1 ms");
+});
+
+test("build with wait: timeoutMs 0 ends the wait before the first read; a NaN budget falls back to the default", async () => {
+  const zero = makeService([CATALOG, { data: { buildCustomComponent: buildStatus({ state: "QUEUED" }) } }]);
+  await assert.rejects(
+    zero.service.build({ repoUrl: REPO_URL, wait: true, pollIntervalMs: 0, timeoutMs: 0 }),
+    (e) => e instanceof Err.ComponentBuildTimeoutError && e.lastState === "QUEUED" && /after 0ms/.test(e.message)
+  );
+  assert.strictEqual(zero.calls.length, 2);
+  const nan = makeService([
+    CATALOG,
+    { data: { buildCustomComponent: buildStatus({ state: "QUEUED" }) } },
+    { data: { customComponentBuild: buildStatus({ state: "SUCCEEDED" }) } },
+  ]);
+  const result = await nan.service.build({ repoUrl: REPO_URL, wait: true, pollIntervalMs: Number.NaN, timeoutMs: Number.NaN, signal: AbortSignal.timeout(10_000) });
+  assert.strictEqual(result.state, "SUCCEEDED");
+});
+
+test("the timeout message gives short budgets in milliseconds and says the build was not cancelled", () => {
+  const short = new Err.ComponentBuildTimeoutError("revenue-tile", "abc123", "b-1", "RUNNING", 400);
+  assert.match(short.message, /still RUNNING after 400ms/);
+  assert.match(short.message, /the build was not cancelled/);
+  const long = new Err.ComponentBuildTimeoutError("revenue-tile", "abc123", "b-1", "RUNNING", 900_000);
+  assert.match(long.message, /after 900s/);
 });
 
 test("build with wait keeps polling through a null status read", async () => {
@@ -370,13 +522,157 @@ test("publish surfaces the platform's refusal text verbatim", async () => {
   const { service } = makeService([CATALOG, { errors: [{ message: refusal }] }]);
   await assert.rejects(
     service.publish({ repoUrl: REPO_URL }),
-    (e) => e instanceof Err.ComponentOperationError && e.messages[0] === refusal
+    (e) => e instanceof Err.ComponentOperationError && e.fromPlatform === true && e.messages[0] === refusal
   );
 });
 
-test("an HTTP failure throws HttpResponseError with the status code", async () => {
-  const { service } = makeService([CATALOG, { __httpStatus: 502, __text: "bad gateway" }]);
-  await assert.rejects(service.status({ repoUrl: REPO_URL }), (e) => e instanceof Err.HttpResponseError && /502/.test(e.message));
+test("a non-OK answer with no GraphQL errors throws ComponentHttpError with the status and a short body start", async () => {
+  const { service } = makeService([CATALOG, { __httpStatus: 502, __text: "bad gateway " + "x".repeat(2_000) }]);
+  await assert.rejects(
+    service.status({ repoUrl: REPO_URL }),
+    (e) =>
+      e instanceof Err.ComponentHttpError &&
+      e instanceof Err.ComponentError &&
+      e.status === 502 &&
+      /HTTP 502/.test(e.message) &&
+      e.message.length < 400
+  );
+});
+
+test("a non-OK answer that carries GraphQL errors is the platform's refusal, not an HTTP failure", async () => {
+  // The platform sends an internal error as a 500 with an errors body.
+  const { service } = makeService([
+    CATALOG,
+    { __httpStatus: 500, __json: { errors: [{ message: "An internal error occurred.", extensions: { code: "INTERNAL" } }] } },
+  ]);
+  await assert.rejects(
+    service.status({ repoUrl: REPO_URL }),
+    (e) =>
+      e instanceof Err.ComponentOperationError &&
+      e.fromPlatform === true &&
+      e.messages[0] === "An internal error occurred." &&
+      e.codes.length === 1 &&
+      e.codes[0] === "INTERNAL"
+  );
+});
+
+test("a refusal carries the platform's codes once each; an entry with no message gets a stand-in", async () => {
+  const { service } = makeService([
+    CATALOG,
+    {
+      errors: [
+        { message: "You may not edit this component.", extensions: { code: "FORBIDDEN" } },
+        { extensions: { code: "FORBIDDEN" } },
+        { message: "third", extensions: { classification: "ValidationError" } },
+      ],
+    },
+  ]);
+  await assert.rejects(service.publish({ repoUrl: REPO_URL }), (e) => {
+    assert.ok(e instanceof Err.ComponentOperationError);
+    assert.strictEqual(e.fromPlatform, true);
+    assert.deepStrictEqual([...e.codes], ["FORBIDDEN", "ValidationError"]);
+    assert.deepStrictEqual(e.messages, [
+      "You may not edit this component.",
+      "The platform sent an error with no message",
+      "third",
+    ]);
+    return true;
+  });
+});
+
+test("a malformed answer is this client's diagnosis: fromPlatform false, no codes, and the cached id stays", async () => {
+  const { service, calls } = makeService([CATALOG, { __rawBody: "<html>login</html>" }, { data: { customComponentBuild: null } }]);
+  await assert.rejects(
+    service.status({ repoUrl: REPO_URL }),
+    (e) => e instanceof Err.ComponentOperationError && e.fromPlatform === false && e.codes.length === 0
+  );
+  assert.strictEqual(await service.status({ repoUrl: REPO_URL }), null);
+  assert.strictEqual(calls.length, 3, "the catalog was not read again");
+  assert.match(calls[2].query, /customComponentBuild/);
+});
+
+test("publish is sent once: retries 0 after a CSRF warm-up; build and the reads keep the session's retries", async () => {
+  const { service, calls, warmups } = makeService([
+    CATALOG,
+    { data: { buildCustomComponent: buildStatus() } },
+    { data: { customComponentBuild: buildStatus() } },
+    { data: { publishCustomComponent: buildStatus({ state: "SUCCEEDED" }) } },
+  ]);
+  await service.build({ repoUrl: REPO_URL });
+  await service.status({ repoUrl: REPO_URL });
+  assert.deepStrictEqual(warmups, [], "no warm-up before a retried request");
+  await service.publish({ repoUrl: REPO_URL });
+  assert.deepStrictEqual(calls.map((c) => c.retries), [undefined, undefined, undefined, 0]);
+  assert.deepStrictEqual(warmups, ["https://config.example.net/csrf-token"]);
+});
+
+test("a publish whose answer is lost is not sent again", async () => {
+  const lost = new Err.RetryAttemptsExhaustedError("socket hang up");
+  const { service, calls } = makeService([CATALOG, { __throw: lost }]);
+  await assert.rejects(service.publish({ repoUrl: REPO_URL }), (e) => e === lost);
+  assert.strictEqual(calls.filter((c) => /publishCustomComponent/.test(c.query)).length, 1);
+});
+
+test("a catalog row with no id is refused instead of writing undefined into a document", async () => {
+  const { service, calls } = makeService([{ data: { customComponents: [{ repoName: "revenue-tile" }] } }]);
+  await assert.rejects(
+    service.status({ repoUrl: REPO_URL }),
+    (e) => e instanceof Err.ComponentOperationError && /carries no id/.test(e.message)
+  );
+  assert.strictEqual(calls.length, 1);
+});
+
+// ── secrets in URLs ──────────────────────────────────────────────────
+
+test("no refusal quotes a URL's user name, password, query or fragment, or a value that is not a URL", () => {
+  for (const bad of [
+    "https://alice:FAKEsecret123@h.example/git/script/x.git",
+    "http://alice:FAKEsecret123@h.example/git/component/x.git",
+    "ssh://alice:FAKEsecret123@h.example/git/component/x.git",
+    "https://h.example/git/component/x.git?token=FAKEsecret123",
+    "https://h.example/git/component/x.git#FAKEsecret123",
+    "FAKEsecret123",
+  ]) {
+    assert.throws(
+      () => ComponentService.parseRepoUrl(bad),
+      (e) => e instanceof Err.ComponentUrlError && !e.message.includes("FAKEsecret123") && !e.message.includes("alice"),
+      bad
+    );
+  }
+});
+
+test("parseRepoUrl accepts a URL with a user name and password and drops them", () => {
+  const ref = ComponentService.parseRepoUrl("https://alice:FAKEsecret123@h.example/git/component/x.git");
+  assert.deepStrictEqual(ref, { origin: "https://h.example", repoName: "x" });
+});
+
+test("parseRepoUrl refuses a query, a fragment, a percent-escaped name and dot names", () => {
+  for (const bad of [
+    "https://h.example/git/component/x.git?a=1",
+    "https://h.example/git/component/x.git#f",
+    "https://h.example/git/component/my%20tile.git",
+    "https://h.example/git/component/a%2Fb.git",
+    "https://h.example/git/component/..git",
+  ]) {
+    assert.throws(() => ComponentService.parseRepoUrl(bad), Err.ComponentUrlError, bad);
+  }
+});
+
+test("resolveComponentId uses the bare origin: no credentials reach the request, and the refusal quotes nothing", async () => {
+  const { service, calls } = makeService([CATALOG, { data: { customComponentBuild: null } }]);
+  await service.resolveComponentId({ origin: "https://alice:FAKEsecret123@config.example.net/some/path", repoName: "revenue-tile" });
+  assert.strictEqual(calls[0].url, "https://config.example.net/gql");
+  // The same host through parseRepoUrl hits the same cache entry.
+  await service.status({ repoUrl: REPO_URL });
+  assert.strictEqual(calls.filter((c) => /customComponents /.test(c.query)).length, 1);
+  await assert.rejects(
+    service.resolveComponentId({ origin: "http://alice:FAKEsecret123@config.example.net", repoName: "x" }),
+    (e) => e instanceof Err.ComponentUrlError && !e.message.includes("FAKEsecret123")
+  );
+  await assert.rejects(
+    service.resolveComponentId({ origin: "FAKEsecret123", repoName: "x" }),
+    (e) => e instanceof Err.ComponentUrlError && !e.message.includes("FAKEsecret123")
+  );
 });
 
 // ── Malformed answers ────────────────────────────────────────────────
