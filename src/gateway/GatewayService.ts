@@ -20,11 +20,7 @@ import { Http } from "../constants/Http";
  * @lastreviewed null
  */
 export type GatewayMcpProblem =
-  | "token-missing"
-  | "token-malformed"
-  | "token-invalid"
-  | "scope-missing"
-  | "not-permitted";
+  "token-missing" | "token-malformed" | "token-invalid" | "scope-missing" | "not-permitted";
 
 /**
  * The stored token's own row, from the caller's token list (needs `tokens:self`).

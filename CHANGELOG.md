@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- One isomorphic-git for both packages: core and `@bluestep-systems/b6p-core-bsjs-git` now pin 1.45.7 (core was on
+  1.44.11 and bsjs-git on 1.44.13, so `GatewayGit` and `ScriptRepo` ran different git code). The versions between
+  carry upstream security fixes: credentials dropped when a redirect changes origin, no writes through symbolic links
+  in checkout, cherry-pick and stash apply, and bounded pack parsing (ClickUp 1k5g91bv41k). bsjs-git 0.3.3 ships the
+  same pin, and core depends on it.
+- bsjs-git type-checks against `@types/node` 24, matching the `node >=24` floor (it was on 22). fast-xml-parser
+  5.12.1, prettier 3.10.2.
+
 ## [1.10.0] - 2026-12-09
 
 ### Added

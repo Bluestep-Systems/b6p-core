@@ -1662,13 +1662,7 @@ export namespace Err {
      * @lastreviewed null
      */
     readonly reason:
-      | "bad-page"
-      | "not-found"
-      | "no-clone"
-      | "no-fallback"
-      | "not-a-clone"
-      | "clone-mismatch"
-      | "clone-refused";
+      "bad-page" | "not-found" | "no-clone" | "no-fallback" | "not-a-clone" | "clone-mismatch" | "clone-refused";
     /**
      * Why the gateway did not answer with the page, when it did not (`no-token`, `refused`, `unavailable`,
      * `unexpected` or `no-route`); `null` when the gateway was not the problem.
