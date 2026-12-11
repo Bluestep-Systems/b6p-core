@@ -204,8 +204,8 @@ export class ScriptUrlParser {
 
   orgWorker(): OrgWorker {
     if (this._orgWorker === null) {
-      // Use raw globalThis.fetch for OrgWorker (no auth needed)
-      this._orgWorker = new OrgWorker(this.url, globalThis.fetch.bind(globalThis));
+      // No auth needed: the session's plain fetch, outside the session.
+      this._orgWorker = new OrgWorker(this.url, (url, init) => this.sessionManager.plainFetch(url, init));
     }
     return this._orgWorker;
   }

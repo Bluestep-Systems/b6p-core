@@ -152,6 +152,15 @@ export class SessionManager {
    * Performs a managed fetch, appending and managing session cookies.
    * Does not automatically retry.
    */
+  /**
+   * A request outside the session: no login, no cookies, no CSRF token, through the same fetch the session uses (so
+   * it carries the `b6p-client` header too). For endpoints that need no authentication.
+   * @lastreviewed null
+   */
+  public plainFetch(url: string | URL, options?: RequestInit): Promise<Response> {
+    return this.fetchFn(url, options);
+  }
+
   public async fetch(url: string | URL, options?: RequestInit): Promise<Response> {
     url = new URL(url);
     const sessionData = await this.getSession(url.origin);

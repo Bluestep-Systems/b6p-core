@@ -57,7 +57,8 @@ export class OrgCache implements OrgCacheDisposable {
     private readonly logger: Logger,
     private readonly settings: OrgCacheSettings,
     private readonly isDebugMode: () => boolean,
-    private readonly prompt?: Prompt
+    private readonly prompt?: Prompt,
+    private readonly fetchFn?: (url: string | URL, init?: RequestInit) => Promise<Response>
   ) {
     this.orgCacheMap = new PublicPersistanceMap(PublicKeys.U_CACHE, persistence);
     // MUST await the load before the first cleanup. `PublicPersistanceMap` loads
@@ -95,6 +96,15 @@ export class OrgCache implements OrgCacheDisposable {
    * {@link whenReady} (or the map's own `whenReady()`) before reading from it.
    * @lastreviewed null
    */
+  /**
+   * Fetch for the cache's own requests: the one core built (with the `b6p-client` header) when given, else the
+   * swappable `HttpClient` (tests).
+   * @lastreviewed null
+   */
+  private fetch(url: string | URL, init?: RequestInit): Promise<Response> {
+    return this.fetchFn ? this.fetchFn(url, init) : HttpClient.getInstance().fetch(url, init);
+  }
+
   public map(): PublicPersistanceMap<OrgCacheElement[]> {
     return this.orgCacheMap;
   }
@@ -232,7 +242,7 @@ export class OrgCache implements OrgCacheDisposable {
     }
     const removalSet = new Set<string>();
     for (const element of elementArr) {
-      const orgWorker = OrgWorker.fromHost(element.host, HttpClient.getInstance().fetch.bind(HttpClient.getInstance()));
+      const orgWorker = OrgWorker.fromHost(element.host, (url, init) => this.fetch(url, init));
       if (!(await orgWorker.verifyU(u))) {
         this.isDebugMode() &&
           console.error(
@@ -277,7 +287,8 @@ export class OrgCache implements OrgCacheDisposable {
       return overrideUrl;
     }
     // finally we call the BlueHQ helper endpoint to do a hard-lookup
-    const resp = await HttpClient.getInstance().fetch(BlueHQ.getAnyDomainUrl(u));
+    const anyDomainUrl = BlueHQ.getAnyDomainUrl(u);
+    const resp = await this.fetch(anyDomainUrl);
     if (!resp.ok) {
       throw new Err.BlueHqHelperEndpointError(
         "Failed to fetch any domain from BlueHQ: " + resp.status + " " + resp.statusText
@@ -334,7 +345,7 @@ export class OrgCache implements OrgCacheDisposable {
     } else if (cacheOnly) {
       throw new Err.OrgWorkerError(`No cached U found for URL: ${url.toString()}`);
     }
-    const orgWorker = new OrgWorker(url, HttpClient.getInstance().fetch.bind(HttpClient.getInstance()));
+    const orgWorker = new OrgWorker(url, (url, init) => this.fetch(url, init));
     const U = await orgWorker.getU();
     await this.addHost(U, url);
     return U;
