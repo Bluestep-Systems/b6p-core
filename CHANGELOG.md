@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-11
+
 ### Added
 
 - Every request core makes to BlueStep carries a `b6p-client` header naming the client and versions that made it
