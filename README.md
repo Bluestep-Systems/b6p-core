@@ -54,6 +54,12 @@ about a malformed cache entry or stored credential never reaches the consumer's 
 is read by a program, such as an MCP client's header helper. The caches' background loads never reject: a stored
 entry that does not revive leaves its map empty, and a startup warning quoting an error has token shapes replaced.
 
+`client: { name, version }` in the providers names the consumer. Every request core makes to BlueStep (tenant
+sessions, the platform's git proxy, the org lookup and the gateway) carries a `b6p-client` header such as
+`b6p-cli/1.9.0 b6p-core/1.10.0`, or `b6p-core/<version>` alone without `client`, so a request in a server log can be
+traced to the client that made it. The update check (GitHub) does not get it. `withClientHeader` and
+`clientHeaderValue` are exported for a consumer making its own requests.
+
 ### Command surface
 
 `B6PCore` is a composition root, not a flat command bag. It owns the platform-facing singletons —

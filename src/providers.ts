@@ -1,5 +1,6 @@
 import type { ScriptRepoOptions } from "@bluestep-systems/b6p-core-bsjs-git";
 import type { B6PUri } from "./B6PUri";
+import type { B6PClientIdentity } from "./network/clientHeader";
 import type { OrgCacheSettings } from "./cache/OrgCache";
 import type { AuthParams, GatewayMintedToken, GatewaySignInRecord } from "./types";
 
@@ -370,6 +371,12 @@ export interface B6PProviders {
    * fetch that adds proxy/cookie handling.
    */
   fetchFn?: (url: string | URL, init?: RequestInit) => Promise<Response>;
+  /**
+   * Optional name and version of the consumer, sent to BlueStep beside core's own version in the `b6p-client` header
+   * of every request (`b6p-cli/1.9.0 b6p-core/1.10.0`). Without it the header names core alone.
+   * @lastreviewed null
+   */
+  client?: B6PClientIdentity;
   /**
    * Optional Node-style file system (with `.promises`) the script git working trees live on. Defaults to `node:fs`.
    * Pass one only to run against something other than the real disk the `fs` provider also reads (tests).
