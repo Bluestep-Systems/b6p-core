@@ -5,9 +5,17 @@
 // Dependency-free node script (run via `npm test`) over the COMPILED dist/. Synthetic tokens only.
 
 const assert = require("node:assert");
-const { B6PCore, CORE_VERSION, Gateway, MockFileSystem, clientHeaderValue, withClientHeader } = require(
-  "../dist/index.js"
-);
+const {
+  B6PCore,
+  CORE_VERSION,
+  Gateway,
+  HttpClient,
+  MockFileSystem,
+  OrgCache,
+  SessionManager,
+  clientHeaderValue,
+  withClientHeader,
+} = require("../dist/index.js");
 
 const HEADER = "b6p-client";
 const TOKEN = "b6p_t_client_header_synthetic_0001";
@@ -117,6 +125,118 @@ test("B6PCore sends the header on gateway requests", async () => {
     assert.strictEqual(requests[0].headers.get("authorization"), `Bearer ${TOKEN}`);
   } finally {
     core.dispose();
+  }
+});
+
+const NOOP = () => {};
+const NOOP_LOGGER = { info: NOOP, warn: NOOP, error: NOOP, debug: NOOP };
+const NOOP_PROMPT = {
+  inputBox: async () => undefined,
+  quickPick: async () => undefined,
+  confirm: async () => undefined,
+  info: NOOP,
+  popup: async () => {},
+  warn: NOOP,
+  error: NOOP,
+};
+const NO_OVERRIDES = { getParsedAnyDomainOverrideUrl: () => null };
+
+function memoryPersistence() {
+  const store = {};
+  return {
+    get: async (k) => store[k],
+    set: async (k, v) => {
+      store[k] = v;
+    },
+    delete: async () => {},
+    getSecret: async () => undefined,
+    setSecret: async () => {},
+    deleteSecret: async () => {},
+    clearPublic: async () => {},
+    clearSecrets: async () => {},
+  };
+}
+
+/** A transport that records each request's headers and answers an org lookup. */
+function recordingTransport(seen) {
+  return async (url, init) => {
+    seen.push({ url: String(url), headers: new Headers(init?.headers) });
+    return new Response(JSON.stringify({ orgUrl: "https://org.example.test/" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+}
+
+test("a SessionManager built without B6PCore still names core, over the fetch it was given or the global one", async () => {
+  const seen = [];
+  const given = new SessionManager(
+    memoryPersistence(),
+    NOOP_LOGGER,
+    null,
+    () => false,
+    NOOP_PROMPT,
+    recordingTransport(seen)
+  );
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = recordingTransport(seen);
+  let defaulted;
+  try {
+    defaulted = new SessionManager(memoryPersistence(), NOOP_LOGGER, null, () => false, NOOP_PROMPT);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  try {
+    await given.plainFetch("https://org.example.test/a");
+    globalThis.fetch = recordingTransport(seen);
+    try {
+      await defaulted.plainFetch("https://org.example.test/b");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    assert.strictEqual(seen.length, 2);
+    for (const request of seen) {
+      assert.strictEqual(request.headers.get(HEADER), `b6p-core/${CORE_VERSION}`);
+    }
+  } finally {
+    given.dispose();
+    defaulted.dispose();
+  }
+});
+
+test("an OrgCache keeps HttpClient as its transport when given no fetch, and adds the header on top", async () => {
+  const seen = [];
+  HttpClient.setProvider({ fetch: recordingTransport(seen) });
+  const cache = new OrgCache(memoryPersistence(), NOOP_LOGGER, NO_OVERRIDES, () => false);
+  try {
+    const url = await cache.getAnyBaseUrl("U123456");
+    assert.strictEqual(url.host, "org.example.test");
+    assert.strictEqual(seen.length, 1, "the lookup went through the HttpClient provider");
+    assert.strictEqual(seen[0].headers.get(HEADER), `b6p-core/${CORE_VERSION}`);
+  } finally {
+    cache.dispose();
+    HttpClient.reset();
+  }
+});
+
+test("B6PCore with no fetchFn leaves the org cache on HttpClient, naming the consumer", async () => {
+  const seen = [];
+  HttpClient.setProvider({ fetch: recordingTransport(seen) });
+  const core = new B6PCore({
+    fs: new MockFileSystem(),
+    persistence: memoryPersistence(),
+    prompt: NOOP_PROMPT,
+    logger: NOOP_LOGGER,
+    progress: { withProgress: async (tasks) => Promise.all(tasks.map((t) => t.execute())) },
+    client: { name: "b6p-test", version: "9.9.9" },
+  });
+  try {
+    await core.orgCache.getAnyBaseUrl("U654321");
+    assert.strictEqual(seen.length, 1, "the consumer's HttpClient provider still carries the lookup");
+    assert.strictEqual(seen[0].headers.get(HEADER), `b6p-test/9.9.9 b6p-core/${CORE_VERSION}`);
+  } finally {
+    core.dispose();
+    HttpClient.reset();
   }
 });
 

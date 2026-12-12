@@ -2,6 +2,7 @@ import { BlueHqAnyUrlResp, OrgCacheElement } from "../types";
 import { BlueHQ, Http, Numerical } from "../constants";
 import { OrgWorker } from "../data/OrgWorker";
 import { HttpClient } from "../network/HttpClient";
+import { clientHeaderValue, withClientHeader } from "../network/clientHeader";
 import { Err } from "../Err";
 import { PublicKeys, PublicPersistanceMap } from "../persistence";
 import type { Persistence, Logger, Prompt } from "../providers";
@@ -58,7 +59,8 @@ export class OrgCache implements OrgCacheDisposable {
     private readonly settings: OrgCacheSettings,
     private readonly isDebugMode: () => boolean,
     private readonly prompt?: Prompt,
-    private readonly fetchFn?: (url: string | URL, init?: RequestInit) => Promise<Response>
+    private readonly fetchFn?: (url: string | URL, init?: RequestInit) => Promise<Response>,
+    private readonly clientHeader: string = clientHeaderValue()
   ) {
     this.orgCacheMap = new PublicPersistanceMap(PublicKeys.U_CACHE, persistence);
     // MUST await the load before the first cleanup. `PublicPersistanceMap` loads
@@ -102,7 +104,9 @@ export class OrgCache implements OrgCacheDisposable {
    * @lastreviewed null
    */
   private fetch(url: string | URL, init?: RequestInit): Promise<Response> {
-    return this.fetchFn ? this.fetchFn(url, init) : HttpClient.getInstance().fetch(url, init);
+    // The transport is read per call, so a later `HttpClient.setProvider` still applies; the header rides on top.
+    const transport = this.fetchFn ?? ((u: string | URL, i?: RequestInit) => HttpClient.getInstance().fetch(u, i));
+    return withClientHeader(transport, this.clientHeader)(url, init);
   }
 
   public map(): PublicPersistanceMap<OrgCacheElement[]> {

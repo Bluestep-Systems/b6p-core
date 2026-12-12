@@ -3,6 +3,7 @@ import { ApiEndpoints, Http } from "../constants";
 import { Err } from "../Err";
 import { ResponseCodes } from "../network/StatusCodes";
 import type { AuthProvider, Logger, Persistence, Prompt } from "../providers";
+import { clientHeaderValue, withClientHeader } from "../network/clientHeader";
 
 const SESSION_PERSISTENCE_KEY = "sessions";
 
@@ -36,10 +37,15 @@ export class SessionManager {
     private readonly auth: AuthProvider<AuthParams>,
     private readonly isDebugMode: () => boolean,
     private readonly prompt: Prompt,
-    private readonly fetchFn: FetchFn = globalThis.fetch.bind(globalThis)
+    fetchFn: FetchFn = globalThis.fetch.bind(globalThis),
+    clientHeader: string = clientHeaderValue()
   ) {
+    // Every request this session makes names the client (`b6p-client`); core alone unless the caller says more.
+    this.fetchFn = withClientHeader(fetchFn, clientHeader);
     this.triggerNextCleanup(5_000);
   }
+
+  private readonly fetchFn: FetchFn;
 
   // ── Session persistence ───────────────────────────────────────────
 
@@ -149,10 +155,6 @@ export class SessionManager {
   }
 
   /**
-   * Performs a managed fetch, appending and managing session cookies.
-   * Does not automatically retry.
-   */
-  /**
    * A request outside the session: no login, no cookies, no CSRF token, through the same fetch the session uses (so
    * it carries the `b6p-client` header too). For endpoints that need no authentication.
    * @lastreviewed null
@@ -161,6 +163,10 @@ export class SessionManager {
     return this.fetchFn(url, options);
   }
 
+  /**
+   * Performs a managed fetch, appending and managing session cookies.
+   * Does not automatically retry.
+   */
   public async fetch(url: string | URL, options?: RequestInit): Promise<Response> {
     url = new URL(url);
     const sessionData = await this.getSession(url.origin);

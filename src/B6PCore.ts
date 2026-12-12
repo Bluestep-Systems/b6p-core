@@ -230,12 +230,11 @@ export class B6PCore {
     this.progress = providers.silent === true ? SILENT_PROGRESS : providers.progress;
     this._isDebugMode = providers.isDebugMode ?? (() => false);
 
-    // Every request to BlueStep goes through this one fetch, which names the client and version making it
-    // (`b6p-client`). Only the update check (GitHub, not BlueStep) keeps the consumer's fetch as given.
-    const bluestepFetch = withClientHeader(
-      providers.fetchFn ?? globalThis.fetch.bind(globalThis),
-      clientHeaderValue(providers.client)
-    );
+    // Every request to BlueStep names the client and version making it (`b6p-client`). The session and the org
+    // cache add it themselves over the transport they were given (the org cache keeps `HttpClient` when no fetch is
+    // provided); git and the gateway take this wrapped fetch. Only the update check (GitHub) goes without it.
+    const clientHeader = clientHeaderValue(providers.client);
+    const bluestepFetch = withClientHeader(providers.fetchFn ?? globalThis.fetch.bind(globalThis), clientHeader);
 
     this.auth = providers.auth ?? new BearerAuthProvider(this.persistence, this.prompt, this.logger);
     this.sessionManager = new SessionManager(
@@ -244,7 +243,8 @@ export class B6PCore {
       this.auth,
       this._isDebugMode,
       this.prompt,
-      bluestepFetch
+      providers.fetchFn,
+      clientHeader
     );
     this.scriptMetadataStore = new ScriptMetaDataStore(this.persistence);
     this.orgCache = new OrgCache(
@@ -253,7 +253,8 @@ export class B6PCore {
       providers.orgCacheSettings ?? NOOP_ORG_CACHE_SETTINGS,
       this._isDebugMode,
       this.prompt,
-      bluestepFetch
+      providers.fetchFn,
+      clientHeader
     );
     this.gitCredentialHosts = new GitCredentialHosts(this.persistence);
 
