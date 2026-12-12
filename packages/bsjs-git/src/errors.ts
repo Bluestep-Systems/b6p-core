@@ -447,7 +447,8 @@ export class PublishBuildManifestInvalidError extends PublishBuildError {
 /**
  * The clone's own git config turns `core.autocrlf` on (`true`, `input` or another true spelling). isomorphic-git then
  * reads CRLF working files as LF, so a local line-ending edit looks unchanged and a pull or checkout could overwrite
- * it, and a commit would store different bytes than the file holds. Nothing was read or changed.
+ * it, and a commit would store different bytes than the file holds. Nothing was read or changed. The message does not
+ * quote `dir` (a folder name may hold a pasted secret); it is on the error.
  * @lastreviewed null
  */
 export class GitAutocrlfError extends BsjsGitError {
@@ -457,8 +458,8 @@ export class GitAutocrlfError extends BsjsGitError {
   ) {
     super(
       "AUTOCRLF",
-      `The git clone in ${dir} sets core.autocrlf to ${value}; git operations here keep file bytes exactly as they are ` +
-        `and do not convert line endings, so it was not read.`
+      `The git clone sets core.autocrlf to ${value} in its own config; git operations here keep file bytes exactly as ` +
+        `they are and do not convert line endings, so it was not read.`
     );
   }
 }

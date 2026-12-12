@@ -9,7 +9,7 @@ import { Err } from "../Err";
 import type { GatewayClient } from "./GatewayClient";
 import { gatewayErrorFor } from "./GatewayClient";
 import type { GatewayContext } from "./GatewayContext";
-import { redactToken } from "./GatewayToken";
+import { redactToken, redactTokenShapes } from "./GatewayToken";
 
 /**
  * The remote name every clone made here uses.
@@ -823,8 +823,10 @@ export class GatewayGit {
     } catch (error) {
       if (error instanceof GitAutocrlfError) {
         throw new Err.GatewayWorkingCopyError(
-          `${dir} sets core.autocrlf to ${error.value} in its own git config; this clone's files are kept byte for ` +
-            `byte, with no line-ending conversion, so it was not read.`,
+          redactTokenShapes(
+            `${dir} sets core.autocrlf to ${error.value} in its own git config; this clone's files are kept byte ` +
+              `for byte, with no line-ending conversion, so it was not read.`
+          ),
           "autocrlf"
         );
       }

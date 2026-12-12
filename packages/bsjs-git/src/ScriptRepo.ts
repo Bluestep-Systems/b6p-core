@@ -414,9 +414,14 @@ export class ScriptRepo {
    *        switched to git (one-way, irreversible on the platform) and gets its repo. Off by default: a read-only
    *        clone must not flip a script.
    * @throws {GitRepoNotFoundError} when the script has no repo or is not visible.
+   * @throws {GitAutocrlfError} when `dir` already holds a repository whose own config turns `core.autocrlf` on.
    * @lastreviewed null
    */
   async clone(options: CloneOptions = {}): Promise<void> {
+    // A clone into a folder that already holds a repository keeps its config and checks out over its files.
+    if (await this.#exists(`${this.dir}/.git`)) {
+      await requireNoAutocrlf(this.#fs, this.dir);
+    }
     if (options.ensureGit) {
       await this.ensureGitMode();
     }
@@ -438,6 +443,16 @@ export class ScriptRepo {
       // The published head comes along at the same depth: the publish markers (what is live) need it.
       await this.#fetchBranch(PUBLISHED_BRANCH, depth === undefined ? {} : { depth });
     }
+  }
+
+  /**
+   * Refuses this repository when its own config turns `core.autocrlf` on, with nothing read or changed. For a caller
+   * about to change the working tree itself before a guarded call (such as a commit) would refuse.
+   * @throws {GitAutocrlfError} when the value converts.
+   * @lastreviewed null
+   */
+  async requireByteExact(): Promise<void> {
+    await requireNoAutocrlf(this.#fs, this.dir);
   }
 
   /**

@@ -3,16 +3,13 @@ import { GitAutocrlfError } from "./errors";
 
 /**
  * Whether a `core.autocrlf` value makes isomorphic-git (since 1.45.2) convert CRLF to LF when it reads a working file:
- * `input` and every spelling of a true boolean (`true`, `yes`, `on`, `1`), in any case. Unset, `false` and anything
- * unrecognised are off, as they are for isomorphic-git.
+ * `input` and every spelling of a true boolean (`true`, `yes`, `on`, a non-zero integer), in any case. Unset, `false`,
+ * non-string values other than booleans and anything unrecognised are off, as they are for isomorphic-git.
  * @lastreviewed null
  */
 export function autocrlfConverts(value: unknown): boolean {
-  if (value === true) {
-    return true;
-  }
-  if (typeof value === "number") {
-    return value !== 0;
+  if (typeof value === "boolean") {
+    return value;
   }
   if (typeof value !== "string") {
     return false;

@@ -610,8 +610,13 @@ async function pullDraftInner(
   const keptLocalPaths: string[] = [];
   let switchedToGit = false;
   const repo = await openRepo(target, draftPath);
+  const hasGit = await files.exists(path.join(draftPath, GIT_DIR));
+  if (hasGit) {
+    // Before any prompt or file write, as a push does.
+    await repo.requireByteExact();
+  }
 
-  if (!(await files.exists(path.join(draftPath, GIT_DIR)))) {
+  if (!hasGit) {
     if (!(await repo.gitMode()).gitPublishing) {
       await requireSwitchConsent(ctx, options.enableGit);
       switchedToGit = (await repo.ensureGitModeResult()).switched;
@@ -1107,6 +1112,10 @@ async function pushDraftInner(
   const probe = await openRepo(target, draftPath, options.author);
 
   const hasGit = await files.exists(path.join(draftPath, GIT_DIR));
+  if (hasGit) {
+    // Before any prompt or file write: the commit would refuse this clone only after the working tree changed.
+    await probe.requireByteExact();
+  }
   const origin = hasGit ? await readOriginUrl(files, draftPath) : undefined;
   const boundHere = origin !== undefined && normalizeRepoUrl(origin) === normalizeRepoUrl(probe.url);
   const inGitMode = (await probe.gitMode()).gitPublishing;

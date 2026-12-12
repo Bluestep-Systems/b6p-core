@@ -17,7 +17,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A git clone whose own config turns `core.autocrlf` on is now refused before its working tree is read:
   `core.gateway.git` throws `Err.GatewayWorkingCopyError` with the new reason `autocrlf`, and bsjs-git's `ScriptRepo`
   (`status`, `stagedOnlyChanges`, `commit`, `checkout`, `resetDraft`, `pull`) throws the new `GitAutocrlfError`
-  (code `AUTOCRLF`). From 1.45.2, isomorphic-git reads CRLF files as LF under that setting, so a local line-ending edit
+  (code `AUTOCRLF`; also `clone` into a folder that already holds a repository, and the new `requireByteExact()`).
+  Script push and pull check it before any prompt or file write. The messages never quote the folder. From 1.45.2, isomorphic-git reads CRLF files as LF under that setting, so a local line-ending edit
   would look unchanged and a pull would overwrite it, and a commit would store bytes the file does not hold. bsjs-git
   exports `requireNoAutocrlf` and `autocrlfConverts`.
 - bsjs-git type-checks against `@types/node` 24, matching the `node >=24` floor (it was on 22). fast-xml-parser

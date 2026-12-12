@@ -421,7 +421,11 @@ test("a clone whose own config turns core.autocrlf on is refused, so a line-endi
     fs.writeFileSync(path.join(dir, "a.txt"), edited);
     commitToRemote(ctx.bare, "master", { "a.txt": "alpha 2\n" });
     git(dir, "config", "core.autocrlf", "input");
-    for (const call of [() => ctx.service.git.pull(dir), () => ctx.service.git.status(dir), () => ctx.service.git.push(dir)]) {
+    for (const call of [
+      () => ctx.service.git.pull(dir),
+      () => ctx.service.git.status(dir),
+      () => ctx.service.git.push(dir),
+    ]) {
       const error = await rejectsWith(call(), Err.GatewayWorkingCopyError);
       assert.strictEqual(error.reason, "autocrlf");
     }
@@ -433,6 +437,18 @@ test("a clone whose own config turns core.autocrlf on is refused, so a line-endi
     const dirty = await rejectsWith(ctx.service.git.pull(dir), Err.GatewayDirtyWorkingTreeError);
     assert.deepStrictEqual(dirty.paths, ["a.txt"]);
     assert.strictEqual(read(dir, "a.txt"), edited);
+  });
+});
+
+test("the autocrlf refusal never quotes a token-shaped folder name", async () => {
+  await withGit(async (ctx) => {
+    const secret = "b6p_t_autocrlf_folder_synthetic_0001";
+    const dir = path.join(tmp(), secret);
+    await ctx.service.git.clone(ctx.gitUrl, dir);
+    git(dir, "config", "core.autocrlf", "true");
+    const error = await rejectsWith(ctx.service.git.status(dir), Err.GatewayWorkingCopyError);
+    assert.strictEqual(error.reason, "autocrlf");
+    assert.ok(!error.message.includes(secret), error.message);
   });
 });
 

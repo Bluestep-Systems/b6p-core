@@ -570,6 +570,20 @@ test("a clone whose own config turns core.autocrlf on is refused before any work
   assert.strictEqual(lib.autocrlfConverts("bogus"), false);
 });
 
+test("a clone into a folder that already holds a repository with core.autocrlf on is refused, its files kept", async () => {
+  const repo = repoFor(key(REPO));
+  stub.git(repo.dir, "init", "-q");
+  stub.git(repo.dir, "config", "core.autocrlf", "input");
+  fs.writeFileSync(path.join(repo.dir, "main.ts"), "mine\r\n");
+  await rejects(repo.clone(), lib.GitAutocrlfError, (error) => {
+    assert.ok(!error.message.includes(repo.dir), "the folder is not quoted");
+    assert.strictEqual(error.dir, repo.dir);
+  });
+  await rejects(repo.requireByteExact(), lib.GitAutocrlfError);
+  assert.strictEqual(fs.readFileSync(path.join(repo.dir, "main.ts"), "utf8"), "mine\r\n");
+  assert.strictEqual(lib.autocrlfConverts(1), false, "a non-string, non-boolean value is off, as upstream");
+});
+
 (async () => {
   stub.addRepo(REPO);
   baseUrl = await stub.listen();
