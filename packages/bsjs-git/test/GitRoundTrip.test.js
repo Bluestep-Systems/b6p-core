@@ -539,6 +539,37 @@ test("session mode without the session is refused", async () => {
   await rejects(repoFor(key(REPO), { auth: { kind: "session" } }).clone(), Error);
 });
 
+test("a clone whose own config turns core.autocrlf on is refused before any working-tree read or write", async () => {
+  const repo = repoFor(key(REPO));
+  await repo.clone();
+  await repo.writeFile("main.ts", "export const v = 1;\r\n");
+  for (const value of ["input", "true", "Yes", "1"]) {
+    stub.git(repo.dir, "config", "core.autocrlf", value);
+    const refused = (error) => {
+      assert.strictEqual(error.code, "AUTOCRLF");
+      assert.strictEqual(error.value.toLowerCase(), value.toLowerCase());
+    };
+    await rejects(repo.status(), lib.GitAutocrlfError, refused);
+    await rejects(repo.stagedOnlyChanges(), lib.GitAutocrlfError, refused);
+    await rejects(repo.commit("line endings"), lib.GitAutocrlfError, refused);
+    await rejects(repo.checkout("draft", true), lib.GitAutocrlfError, refused);
+    await rejects(repo.resetDraft("draft"), lib.GitAutocrlfError, refused);
+    await rejects(repo.pull(), lib.GitAutocrlfError, refused);
+  }
+  assert.strictEqual(fs.readFileSync(path.join(repo.dir, "main.ts"), "utf8"), "export const v = 1;\r\n", "bytes kept");
+  for (const value of ["false", "off", "0"]) {
+    stub.git(repo.dir, "config", "core.autocrlf", value);
+    assert.deepStrictEqual(
+      (await repo.status()).map((c) => c.path),
+      ["main.ts"],
+      `autocrlf=${value}: the CRLF edit is a change`
+    );
+  }
+  assert.strictEqual(lib.autocrlfConverts(undefined), false);
+  assert.strictEqual(lib.autocrlfConverts(true), true);
+  assert.strictEqual(lib.autocrlfConverts("bogus"), false);
+});
+
 (async () => {
   stub.addRepo(REPO);
   baseUrl = await stub.listen();

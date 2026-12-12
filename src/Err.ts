@@ -1301,8 +1301,9 @@ export namespace Err {
    * branch), `no-upstream` (the branch tracks nothing), `diverged` (the branch and its upstream
    * each have commits the other lacks, so a fast-forward is impossible), `ref-not-found` (the
    * remote has no such branch or tag), `wrong-repository` (the folder is a clone of a different
-   * repository than the one asked for) or `unsafe-target` (a clone target with a `.git` or `git~N`
-   * path component, which would put the clone's config inside a git directory).
+   * repository than the one asked for), `unsafe-target` (a clone target with a `.git` or `git~N`
+   * path component, which would put the clone's config inside a git directory) or `autocrlf` (the clone's own config
+   * turns `core.autocrlf` on, so a line-ending edit would read as unchanged and could be overwritten).
    * @lastreviewed null
    */
   export class GatewayWorkingCopyError extends GatewayError {
@@ -1318,7 +1319,8 @@ export namespace Err {
       | "diverged"
       | "ref-not-found"
       | "wrong-repository"
-      | "unsafe-target";
+      | "unsafe-target"
+      | "autocrlf";
     constructor(
       message: string,
       reason:
@@ -1330,6 +1332,7 @@ export namespace Err {
         | "ref-not-found"
         | "wrong-repository"
         | "unsafe-target"
+        | "autocrlf"
     ) {
       super(message, null, reason);
       this.name = "GatewayWorkingCopyError";

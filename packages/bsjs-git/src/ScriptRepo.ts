@@ -20,6 +20,7 @@ import {
   PublishFailedError,
   PublishRefusedError,
 } from "./errors";
+import { requireNoAutocrlf } from "./autocrlf";
 import { CsrfFetch, type ScriptAuth } from "./csrf";
 import { buildConfigPaths, buildOutputFolders, changesOnlyBuildOutput } from "./buildManifest";
 import {
@@ -524,9 +525,11 @@ export class ScriptRepo {
    * Fetches, then fast-forwards the local draft to the platform's. A local draft with commits of its own is not
    * merged; that is the caller's decision.
    * @throws {GitNotFastForwardError} when the branches have diverged.
+   * @throws {GitAutocrlfError} when the clone's own config turns `core.autocrlf` on (nothing read or changed).
    * @lastreviewed null
    */
   async pull(): Promise<void> {
+    await requireNoAutocrlf(this.#fs, this.dir);
     try {
       await git.fastForward({
         fs: this.#fs,
@@ -547,9 +550,11 @@ export class ScriptRepo {
 
   /**
    * Checks out a branch (or sha), overwriting working-tree files when `force` is set.
+   * @throws {GitAutocrlfError} when the clone's own config turns `core.autocrlf` on (nothing read or changed).
    * @lastreviewed null
    */
   async checkout(ref: string = DRAFT_BRANCH, force = false): Promise<void> {
+    await requireNoAutocrlf(this.#fs, this.dir);
     await git.checkout({ fs: this.#fs, dir: this.dir, ref, remote: REMOTE, force });
   }
 
@@ -582,9 +587,11 @@ export class ScriptRepo {
 
   /**
    * The working-tree files that differ from the last commit.
+   * @throws {GitAutocrlfError} when the clone's own config turns `core.autocrlf` on (nothing read or changed).
    * @lastreviewed null
    */
   async status(): Promise<WorkingChange[]> {
+    await requireNoAutocrlf(this.#fs, this.dir);
     const matrix = await git.statusMatrix({ fs: this.#fs, dir: this.dir });
     const changes: WorkingChange[] = [];
     for (const [path, head, workdir, stage] of matrix) {
@@ -610,9 +617,11 @@ export class ScriptRepo {
    *        with nothing staged: the tree is whatever is staged now.
    * @returns the new commit's sha, or `undefined` when nothing changed.
    * @throws {GitIdentityError} when there is no author.
+   * @throws {GitAutocrlfError} when the clone's own config turns `core.autocrlf` on (nothing read or changed).
    * @lastreviewed null
    */
   async commit(message: string, author?: GitIdentity, options: CommitOptions = {}): Promise<string | undefined> {
+    await requireNoAutocrlf(this.#fs, this.dir);
     const who = requireIdentity(author ?? this.#author);
     const parent = options.parents ? [...options.parents] : undefined;
     for (const forced of options.force ?? []) {
@@ -675,9 +684,11 @@ export class ScriptRepo {
   /**
    * Points the local draft branch at `rev` and checks it out, overwriting working-tree files (the caller keeps
    * whatever local edits it wants to survive and writes them back afterwards).
+   * @throws {GitAutocrlfError} when the clone's own config turns `core.autocrlf` on (nothing read or changed).
    * @lastreviewed null
    */
   async resetDraft(rev: string): Promise<void> {
+    await requireNoAutocrlf(this.#fs, this.dir);
     const oid = await this.#resolve(rev);
     await git.writeRef({ fs: this.#fs, dir: this.dir, ref: `refs/heads/${DRAFT_BRANCH}`, value: oid, force: true });
     await git.checkout({ fs: this.#fs, dir: this.dir, ref: DRAFT_BRANCH, force: true });
@@ -772,9 +783,11 @@ export class ScriptRepo {
   /**
    * Paths whose staged content differs from both the last commit and the working-tree file: changes that exist only in
    * the index, which a checkout would discard.
+   * @throws {GitAutocrlfError} when the clone's own config turns `core.autocrlf` on (nothing read or changed).
    * @lastreviewed null
    */
   async stagedOnlyChanges(): Promise<string[]> {
+    await requireNoAutocrlf(this.#fs, this.dir);
     const matrix = await git.statusMatrix({ fs: this.#fs, dir: this.dir });
     return matrix.filter(([, , , stage]) => stage === 3).map(([filepath]) => filepath);
   }

@@ -25,7 +25,8 @@ export type BsjsGitErrorCode =
   | "GIT_MODE_FAILED"
   | "UNKNOWN_SCRIPT_TYPE"
   | "LEGACY_HISTORY"
-  | "BAD_SAVE_STATE";
+  | "BAD_SAVE_STATE"
+  | "AUTOCRLF";
 
 /**
  * Base class of every error this package throws deliberately.
@@ -440,5 +441,24 @@ export class PublishBuildManifestMissingError extends PublishBuildError {
 export class PublishBuildManifestInvalidError extends PublishBuildError {
   constructor(details: unknown, message: string) {
     super("BUILD_MANIFEST_INVALID", details, message);
+  }
+}
+
+/**
+ * The clone's own git config turns `core.autocrlf` on (`true`, `input` or another true spelling). isomorphic-git then
+ * reads CRLF working files as LF, so a local line-ending edit looks unchanged and a pull or checkout could overwrite
+ * it, and a commit would store different bytes than the file holds. Nothing was read or changed.
+ * @lastreviewed null
+ */
+export class GitAutocrlfError extends BsjsGitError {
+  constructor(
+    readonly dir: string,
+    readonly value: string
+  ) {
+    super(
+      "AUTOCRLF",
+      `The git clone in ${dir} sets core.autocrlf to ${value}; git operations here keep file bytes exactly as they are ` +
+        `and do not convert line endings, so it was not read.`
+    );
   }
 }

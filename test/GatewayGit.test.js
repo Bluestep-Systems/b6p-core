@@ -411,6 +411,31 @@ test("pull over local changes to a file the incoming commits change is refused, 
   });
 });
 
+test("a clone whose own config turns core.autocrlf on is refused, so a line-ending edit is never overwritten", async () => {
+  await withGit(async (ctx) => {
+    const dir = await cloned(ctx);
+    const before = headOf(dir);
+    const original = read(dir, "a.txt");
+    const edited = original.replace(/\n/g, "\r\n");
+    assert.notStrictEqual(edited, original, "the fixture file has line endings to change");
+    fs.writeFileSync(path.join(dir, "a.txt"), edited);
+    commitToRemote(ctx.bare, "master", { "a.txt": "alpha 2\n" });
+    git(dir, "config", "core.autocrlf", "input");
+    for (const call of [() => ctx.service.git.pull(dir), () => ctx.service.git.status(dir), () => ctx.service.git.push(dir)]) {
+      const error = await rejectsWith(call(), Err.GatewayWorkingCopyError);
+      assert.strictEqual(error.reason, "autocrlf");
+    }
+    assert.strictEqual(headOf(dir), before);
+    assert.strictEqual(read(dir, "a.txt"), edited, "the local bytes are kept");
+
+    // Without the setting the same edit is a local change, and the pull refuses to overwrite it.
+    git(dir, "config", "--unset", "core.autocrlf");
+    const dirty = await rejectsWith(ctx.service.git.pull(dir), Err.GatewayDirtyWorkingTreeError);
+    assert.deepStrictEqual(dirty.paths, ["a.txt"]);
+    assert.strictEqual(read(dir, "a.txt"), edited);
+  });
+});
+
 test("a staged or deleted file the incoming commits change is refused too", async () => {
   await withGit(async (ctx) => {
     const dir = await cloned(ctx);
