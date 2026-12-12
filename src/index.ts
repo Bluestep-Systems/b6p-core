@@ -72,6 +72,8 @@ export { SessionManager } from "./session/SessionManager";
 
 // ─── Network ─────────────────────────────────────────────────────────
 export { HttpClient } from "./network/HttpClient";
+export { CORE_VERSION, clientHeaderValue, withClientHeader } from "./network/clientHeader";
+export type { B6PClientIdentity, ClientFetch } from "./network/clientHeader";
 export { ResponseCodes } from "./network/StatusCodes";
 
 // ─── Script tree ─────────────────────────────────────────────────────

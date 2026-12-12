@@ -7,6 +7,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Every request core makes to BlueStep carries a `b6p-client` header naming the client and versions that made it
+  (`b6p-cli/1.9.0 b6p-core/1.10.0`), for tracing requests in server logs (ClickUp 1k5g91bv41j). Consumers name themselves with the new
+  optional `B6PProviders.client` (`B6PClientIdentity`); without it the header names core alone. It covers tenant
+  sessions (`SessionManager`), the script git proxy, the org lookups (`OrgCache`, `ScriptUrlParser`'s `OrgWorker`)
+  and the gateway; the update check against GitHub does not get it. A `SessionManager` or `OrgCache` built without
+  `B6PCore` sends the core-only value (both take an optional header value as their last constructor argument), and
+  the org cache keeps its transport: the consumer's `fetchFn` when given, else `HttpClient`. New exports:
+  `CORE_VERSION`, `clientHeaderValue`, `withClientHeader`, `B6PClientIdentity`, `ClientFetch`; new
+  `SessionManager.plainFetch` for a request outside the session, and `OrgCache` takes an optional `fetchFn`.
+
 ## [1.10.0] - 2026-12-09
 
 ### Added

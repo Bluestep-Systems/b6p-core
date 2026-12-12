@@ -32,6 +32,7 @@ import { Gateway } from "./constants/Gateway";
 import { SettingsKeys } from "./constants/SettingsKeys";
 import { SharedFilePersistence } from "./persistence/SharedFilePersistence";
 import { writeRecoveryFile } from "./gateway/GatewaySecretRecovery";
+import { clientHeaderValue, withClientHeader } from "./network/clientHeader";
 
 const NOOP_ORG_CACHE_SETTINGS: OrgCacheSettings = {
   getParsedAnyDomainOverrideUrl: () => null,
@@ -229,6 +230,12 @@ export class B6PCore {
     this.progress = providers.silent === true ? SILENT_PROGRESS : providers.progress;
     this._isDebugMode = providers.isDebugMode ?? (() => false);
 
+    // Every request to BlueStep names the client and version making it (`b6p-client`). The session and the org
+    // cache add it themselves over the transport they were given (the org cache keeps `HttpClient` when no fetch is
+    // provided); git and the gateway take this wrapped fetch. Only the update check (GitHub) goes without it.
+    const clientHeader = clientHeaderValue(providers.client);
+    const bluestepFetch = withClientHeader(providers.fetchFn ?? globalThis.fetch.bind(globalThis), clientHeader);
+
     this.auth = providers.auth ?? new BearerAuthProvider(this.persistence, this.prompt, this.logger);
     this.sessionManager = new SessionManager(
       this.persistence,
@@ -236,7 +243,8 @@ export class B6PCore {
       this.auth,
       this._isDebugMode,
       this.prompt,
-      providers.fetchFn
+      providers.fetchFn,
+      clientHeader
     );
     this.scriptMetadataStore = new ScriptMetaDataStore(this.persistence);
     this.orgCache = new OrgCache(
@@ -244,7 +252,9 @@ export class B6PCore {
       this.logger,
       providers.orgCacheSettings ?? NOOP_ORG_CACHE_SETTINGS,
       this._isDebugMode,
-      this.prompt
+      this.prompt,
+      providers.fetchFn,
+      clientHeader
     );
     this.gitCredentialHosts = new GitCredentialHosts(this.persistence);
 
@@ -273,7 +283,7 @@ export class B6PCore {
         const header = await this.auth.authHeaderValue();
         return header.startsWith(AuthTypes.BEARER_PREFIX) ? header.slice(AuthTypes.BEARER_PREFIX.length) : header;
       },
-      gitFetch: providers.fetchFn,
+      gitFetch: bluestepFetch,
       gitEnv: providers.gitEnv,
     });
 
@@ -304,7 +314,7 @@ export class B6PCore {
         persistence instanceof SharedFilePersistence
           ? (secret: string) => writeRecoveryFile(persistence.directory, secret)
           : undefined,
-      fetchFn: providers.fetchFn ?? globalThis.fetch.bind(globalThis),
+      fetchFn: bluestepFetch,
     });
 
     // git's credential helper reads the same stored token the gateway does (never prompting) and
