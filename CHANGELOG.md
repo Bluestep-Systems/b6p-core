@@ -19,6 +19,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `CORE_VERSION`, `clientHeaderValue`, `withClientHeader`, `B6PClientIdentity`, `ClientFetch`; new
   `SessionManager.plainFetch` for a request outside the session, and `OrgCache` takes an optional `fetchFn`.
 
+### Changed
+
+- One isomorphic-git for both packages: core and `@bluestep-systems/b6p-core-bsjs-git` now pin 1.45.7 (core was on
+  1.44.11 and bsjs-git on 1.44.13, so `GatewayGit` and `ScriptRepo` ran different git code). The versions between
+  carry upstream security fixes: credentials dropped when a redirect changes origin, no writes through symbolic links
+  in checkout, cherry-pick and stash apply, and bounded pack parsing (ClickUp 1k5g91bv41k). bsjs-git 0.3.3 ships the
+  same pin, and core depends on it.
+- A git clone whose own config turns `core.autocrlf` on is now refused before its working tree is read:
+  `core.gateway.git` throws `Err.GatewayWorkingCopyError` with the new reason `autocrlf`, and bsjs-git's `ScriptRepo`
+  (`status`, `stagedOnlyChanges`, `commit`, `checkout`, `resetDraft`, `pull`) throws the new `GitAutocrlfError`
+  (code `AUTOCRLF`; also `clone` into a folder that already holds a repository, and the new `requireByteExact()`).
+  Script push and pull check it before any prompt or file write. The messages never quote the folder. From 1.45.2, isomorphic-git reads CRLF files as LF under that setting, so a local line-ending edit
+  would look unchanged and a pull would overwrite it, and a commit would store bytes the file does not hold. bsjs-git
+  exports `requireNoAutocrlf` and `autocrlfConverts`.
+- bsjs-git type-checks against `@types/node` 24, matching the `node >=24` floor (it was on 22). fast-xml-parser
+  5.12.1, prettier 3.10.2.
+
 ## [1.10.0] - 2026-12-09
 
 ### Added

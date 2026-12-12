@@ -67,6 +67,7 @@ export {
 export { CsrfFetch, type ScriptAuth } from "./csrf";
 export { basicTokenFetch, createProxyHttp, gitAuthHeader, refusalFor, type FetchLike } from "./http";
 export * from "./errors";
+export { autocrlfConverts, requireNoAutocrlf } from "./autocrlf";
 export {
   BUILD_MANIFEST_NAME,
   buildManifestPath,

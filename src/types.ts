@@ -367,13 +367,7 @@ export type MetaDataDotJsonContent = {
  * propagation behavior options for scripts
  */
 type PropagationBehaviorTypes =
-  | "MANDATORY"
-  | "NESTED"
-  | "NEVER"
-  | "NOT_SUPPORTED"
-  | "REQUIRED"
-  | "REQUIRES_NEW"
-  | "SUPPORTS";
+  "MANDATORY" | "NESTED" | "NEVER" | "NOT_SUPPORTED" | "REQUIRED" | "REQUIRES_NEW" | "SUPPORTS";
 
 /**
  * sandbox size options for scripts
@@ -714,10 +708,7 @@ export type TsConfig = {
       | "useFsEventsOnParentDirectory";
     watchDirectory?: "useFsEvents" | "fixedPollingInterval" | "dynamicPriorityPolling";
     fallbackPolling?:
-      | "fixedPollingInterval"
-      | "priorityPollingInterval"
-      | "dynamicPriorityPolling"
-      | "synchronousWatchDirectory";
+      "fixedPollingInterval" | "priorityPollingInterval" | "dynamicPriorityPolling" | "synchronousWatchDirectory";
     synchronousWatchDirectory?: boolean;
     excludeDirectories?: string[];
     excludeFiles?: string[];
@@ -841,13 +832,7 @@ export interface GatewayErrorBody {
  * @lastreviewed null
  */
 export type GatewayKnowledgeBaseStatus =
-  | "ok"
-  | "branch-mismatch"
-  | "repo-only"
-  | "row-only"
-  | "unconfirmed"
-  | "undescribed"
-  | "unknown";
+  "ok" | "branch-mismatch" | "repo-only" | "row-only" | "unconfirmed" | "undescribed" | "unknown";
 
 /**
  * One knowledge base the caller may read, as `GET /api/v1/knowledge-bases` lists it.
@@ -944,10 +929,7 @@ export type GatewayKnowledgeBaseAccess =
  * @lastreviewed null
  */
 export type GatewayKnowledgeBaseAccessInput =
-  | { kind: "public" }
-  | { kind: "private" }
-  | { kind: "fleet-supers" }
-  | { kind: "supers" };
+  { kind: "public" } | { kind: "private" } | { kind: "fleet-supers" } | { kind: "supers" };
 
 /**
  * The kinds of {@link GatewayKnowledgeBaseAccessInput}: every access kind this version of core knows, exactly as

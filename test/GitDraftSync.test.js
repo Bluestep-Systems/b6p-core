@@ -374,6 +374,21 @@ test("a prompt that throws (no answer at all) keeps the platform-only file", asy
   assert.deepStrictEqual(outcome.keptPlatformOnly, ["added.ts"]);
 });
 
+test("a draft clone with core.autocrlf on is refused by push and pull before any prompt or file write", async () => {
+  stub.addRepo("654015___4199");
+  const prompt = recordingPrompt();
+  const target = targetFor(prompt, { classid: "654015", seqnum: "4199" });
+  await pullDraft(target);
+  await platformEdit({ "added.ts": "export const added = 1;\n" }, "654015___4199");
+  put(target, "mine.ts", "x\n");
+  stub.git(target.draftPath, "config", "core.autocrlf", "input");
+  for (const call of [() => pushDraft(target, PUSH), () => pullDraft(target)]) {
+    await rejects(call(), (error) => assert.ok(error instanceof bsjsGit.GitAutocrlfError, String(error)));
+  }
+  assert.strictEqual(prompt.calls.length, 0, "nothing was asked");
+  assert.ok(!fs.existsSync(path.join(target.draftPath, "added.ts")), "the platform's file was not copied in");
+});
+
 test("a local deletion of a tracked file the platform did not touch is pushed as a deletion, with no prompt", async () => {
   stub.addRepo("654015___4007", { files: { "main.ts": "a\n", "old.ts": "b\n" } });
   const prompt = recordingPrompt();

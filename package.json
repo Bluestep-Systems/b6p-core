@@ -33,13 +33,13 @@
     "prepublishOnly": "npm run clean && npm run format-check && npm run check-types && npm run compile"
   },
   "dependencies": {
-    "@bluestep-systems/b6p-core-bsjs-git": "0.3.2",
-    "fast-xml-parser": "^5.10.1",
-    "isomorphic-git": "1.44.11"
+    "@bluestep-systems/b6p-core-bsjs-git": "0.3.3",
+    "fast-xml-parser": "^5.12.1",
+    "isomorphic-git": "1.45.7"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
-    "prettier": "^3.0.0",
+    "@types/node": "^24.19.5",
+    "prettier": "^3.10.2",
     "typescript": "7.0.2"
   }
 }

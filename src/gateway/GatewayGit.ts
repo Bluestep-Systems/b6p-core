@@ -2,13 +2,14 @@ import * as nodeFs from "node:fs";
 import * as path from "node:path";
 import git from "isomorphic-git";
 import type { GitHttpRequest, GitHttpResponse, HttpClient, WalkerEntry } from "isomorphic-git";
+import { GitAutocrlfError, requireNoAutocrlf } from "@bluestep-systems/b6p-core-bsjs-git";
 import { Gateway } from "../constants/Gateway";
 import { Http } from "../constants/Http";
 import { Err } from "../Err";
 import type { GatewayClient } from "./GatewayClient";
 import { gatewayErrorFor } from "./GatewayClient";
 import type { GatewayContext } from "./GatewayContext";
-import { redactToken } from "./GatewayToken";
+import { redactToken, redactTokenShapes } from "./GatewayToken";
 
 /**
  * The remote name every clone made here uses.
@@ -305,7 +306,8 @@ export type GatewayHeadFile =
  * - {@link pull} only fast-forwards, and refuses (naming the paths) when it would overwrite local
  *   changes;
  * - file contents are never rewritten: no `autocrlf`, no filters, so a Windows checkout keeps the
- *   bytes the repository holds.
+ *   bytes the repository holds. A clone whose own config turns `core.autocrlf` on is refused (`autocrlf`)
+ *   before its working tree is read, since isomorphic-git (1.45.2 on) would then compare converted bytes;
  *
  * Each operation runs inside the {@link GatewayClient} queue, so git traffic never overlaps a REST
  * call or another git operation. The working copy is on the local disk through Node's `fs`
@@ -393,6 +395,7 @@ export class GatewayGit {
 
   /**
    * The state of the clone in `dir`.
+   * @throws {Err.GatewayWorkingCopyError} `autocrlf` when the clone's own config turns `core.autocrlf` on
    * @throws {Err.GatewayWorkingCopyError} `not-a-clone` when `dir` is not a clone (a detached head is not an
    *   error: `branch` is then `null`)
    * @lastreviewed null
@@ -400,6 +403,7 @@ export class GatewayGit {
   status(dir: string, options: GatewayGitStatusOptions = {}): Promise<GatewayGitStatus> {
     return this.sequenced(async () => {
       this.requireClone(dir);
+      await this.requireByteExact(dir);
       const branch = (await git.currentBranch({ fs: nodeFs, dir })) ?? null;
       const head = await git.resolveRef({ fs: nodeFs, dir, ref: "HEAD" });
       const remoteBranch = branch ? await this.upstreamOf(dir, branch) : null;
@@ -433,7 +437,7 @@ export class GatewayGit {
    *
    * @throws {Err.GatewayDirtyWorkingTreeError} the incoming commits change files that have local
    *   changes (`paths`); nothing was changed
-   * @throws {Err.GatewayWorkingCopyError} `not-a-clone`, `detached`, `no-upstream`, or `diverged`
+   * @throws {Err.GatewayWorkingCopyError} `not-a-clone`, `detached`, `no-upstream`, `diverged` or `autocrlf`
    * @throws {Err.GatewayError} a subclass for any gateway failure
    * @lastreviewed null
    */
@@ -504,7 +508,7 @@ export class GatewayGit {
    *
    * @throws {Err.GatewayConflictError} the upstream has moved on (not a fast-forward), whether the
    *   client or the gateway noticed
-   * @throws {Err.GatewayWorkingCopyError} `not-a-clone`, `detached` or `no-upstream`
+   * @throws {Err.GatewayWorkingCopyError} `not-a-clone`, `detached`, `no-upstream` or `autocrlf`
    * @throws {Err.GatewayError} a subclass for any other gateway failure (auth, scope, not permitted, ...)
    * @lastreviewed null
    */
@@ -807,6 +811,29 @@ export class GatewayGit {
     }
   }
 
+  /**
+   * Refuses a clone whose own config turns `core.autocrlf` on before its working tree is read: isomorphic-git would
+   * then read CRLF files as LF, so a local line-ending edit would look unchanged and a pull could overwrite it.
+   * @throws {Err.GatewayWorkingCopyError} `autocrlf`
+   * @lastreviewed null
+   */
+  private async requireByteExact(dir: string): Promise<void> {
+    try {
+      await requireNoAutocrlf(nodeFs, dir);
+    } catch (error) {
+      if (error instanceof GitAutocrlfError) {
+        throw new Err.GatewayWorkingCopyError(
+          redactTokenShapes(
+            `${dir} sets core.autocrlf to ${error.value} in its own git config; this clone's files are kept byte ` +
+              `for byte, with no line-ending conversion, so it was not read.`
+          ),
+          "autocrlf"
+        );
+      }
+      throw error;
+    }
+  }
+
   private requireClone(dir: string): void {
     if (!nodeFs.existsSync(path.join(dir, ".git"))) {
       throw new Err.GatewayWorkingCopyError(`${dir} is not a git clone.`, "not-a-clone");
@@ -815,6 +842,7 @@ export class GatewayGit {
 
   private async tracking(dir: string): Promise<Tracking> {
     this.requireClone(dir);
+    await this.requireByteExact(dir);
     const branch = await git.currentBranch({ fs: nodeFs, dir });
     if (!branch) {
       throw new Err.GatewayWorkingCopyError(`${dir} is on a detached head, not on a branch.`, "detached");

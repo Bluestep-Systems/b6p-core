@@ -539,6 +539,51 @@ test("session mode without the session is refused", async () => {
   await rejects(repoFor(key(REPO), { auth: { kind: "session" } }).clone(), Error);
 });
 
+test("a clone whose own config turns core.autocrlf on is refused before any working-tree read or write", async () => {
+  const repo = repoFor(key(REPO));
+  await repo.clone();
+  await repo.writeFile("main.ts", "export const v = 1;\r\n");
+  for (const value of ["input", "true", "Yes", "1"]) {
+    stub.git(repo.dir, "config", "core.autocrlf", value);
+    const refused = (error) => {
+      assert.strictEqual(error.code, "AUTOCRLF");
+      assert.strictEqual(error.value.toLowerCase(), value.toLowerCase());
+    };
+    await rejects(repo.status(), lib.GitAutocrlfError, refused);
+    await rejects(repo.stagedOnlyChanges(), lib.GitAutocrlfError, refused);
+    await rejects(repo.commit("line endings"), lib.GitAutocrlfError, refused);
+    await rejects(repo.checkout("draft", true), lib.GitAutocrlfError, refused);
+    await rejects(repo.resetDraft("draft"), lib.GitAutocrlfError, refused);
+    await rejects(repo.pull(), lib.GitAutocrlfError, refused);
+  }
+  assert.strictEqual(fs.readFileSync(path.join(repo.dir, "main.ts"), "utf8"), "export const v = 1;\r\n", "bytes kept");
+  for (const value of ["false", "off", "0"]) {
+    stub.git(repo.dir, "config", "core.autocrlf", value);
+    assert.deepStrictEqual(
+      (await repo.status()).map((c) => c.path),
+      ["main.ts"],
+      `autocrlf=${value}: the CRLF edit is a change`
+    );
+  }
+  assert.strictEqual(lib.autocrlfConverts(undefined), false);
+  assert.strictEqual(lib.autocrlfConverts(true), true);
+  assert.strictEqual(lib.autocrlfConverts("bogus"), false);
+});
+
+test("a clone into a folder that already holds a repository with core.autocrlf on is refused, its files kept", async () => {
+  const repo = repoFor(key(REPO));
+  stub.git(repo.dir, "init", "-q");
+  stub.git(repo.dir, "config", "core.autocrlf", "input");
+  fs.writeFileSync(path.join(repo.dir, "main.ts"), "mine\r\n");
+  await rejects(repo.clone(), lib.GitAutocrlfError, (error) => {
+    assert.ok(!error.message.includes(repo.dir), "the folder is not quoted");
+    assert.strictEqual(error.dir, repo.dir);
+  });
+  await rejects(repo.requireByteExact(), lib.GitAutocrlfError);
+  assert.strictEqual(fs.readFileSync(path.join(repo.dir, "main.ts"), "utf8"), "mine\r\n");
+  assert.strictEqual(lib.autocrlfConverts(1), false, "a non-string, non-boolean value is off, as upstream");
+});
+
 (async () => {
   stub.addRepo(REPO);
   baseUrl = await stub.listen();

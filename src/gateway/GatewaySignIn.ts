@@ -102,12 +102,7 @@ export interface GatewayLoginOptions {
  * @lastreviewed null
  */
 export type GatewayRevokeProblem =
-  | "pasted"
-  | "other-gateway"
-  | "unreachable"
-  | "already-gone"
-  | "scope-missing"
-  | "failed";
+  "pasted" | "other-gateway" | "unreachable" | "already-gone" | "scope-missing" | "failed";
 
 /**
  * The stored token a new sign-in replaced, and what became of it.

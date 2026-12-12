@@ -71,7 +71,7 @@ function acquireSync(lockPath: string, stamp: string): ExitCleanupEntry {
   try {
     const made = fsSync.fstatSync(fd, { bigint: true });
     const bytes = Buffer.from(stamp, "utf8");
-    for (let at = 0; at < bytes.length; ) {
+    for (let at = 0; at < bytes.length;) {
       at += fsSync.writeSync(fd, bytes, at, bytes.length - at);
     }
     entry = trackOnExit(lockPath, sameFile(lockPath, made, stamp));
