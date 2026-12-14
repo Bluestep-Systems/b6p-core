@@ -383,6 +383,105 @@ test("waitForRollout tolerates a few unavailable answers, then throws; a not-fou
   });
 });
 
+test("a token-shaped repo name never reaches a malformed-answer message", async () => {
+  await withGateway(async (fake, market) => {
+    const leaky = "b6pt_spec_leakleakleak0123456789";
+    fake.route({
+      method: "GET",
+      prefix: `/api/v1/registry/repos/${leaky}/rollouts`,
+      handler: (req, res) => {
+        const odd = req.url.endsWith("/rollouts") ? { rollouts: "no" } : {};
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(odd));
+      },
+    });
+    fake.route({
+      method: "POST",
+      prefix: `/api/v1/registry/repos/${leaky}/rollouts`,
+      handler: (req, res) => {
+        res.writeHead(202, { "content-type": "application/json" }).end("{}");
+      },
+    });
+    for (const call of [market.rollouts(leaky), market.rollout(leaky, ID_ONE), market.retryRollout(leaky, ID_ONE)]) {
+      const error = await rejectsWith(call, Err.GatewayUnexpectedResponseError);
+      assert.ok(!error.message.includes(leaky), error.message);
+      assert.ok(!error.message.includes("leakleak"), error.message);
+    }
+  });
+});
+
+test("waitForRollout starts no request after the deadline, and an expired deadline is timedOut", async () => {
+  await withGateway(async (fake, market) => {
+    const time = fakeTime();
+    fake.rollouts = [rollout(ID_ONE, "TESTING", [consumer("t1", "WAITING")])];
+    let gets = 0;
+    fake.route({
+      method: "GET",
+      prefix: `/api/v1/registry/repos/pkg/rollouts/${ID_ONE}`,
+      handler: (req, res) => {
+        gets++;
+        // The second request would have ended the rollout: it must never be sent.
+        fake.rollouts[0].stage = gets > 1 ? "APPLIED" : "TESTING";
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(fake.rollouts[0]));
+      },
+    });
+    const result = await market.waitForRollout("pkg", ID_ONE, { timeoutMs: 1_000, now: time.now, sleep: time.sleep });
+    assert.strictEqual(result.timedOut, true);
+    assert.strictEqual(result.rollout.stage, "TESTING");
+    assert.strictEqual(gets, 1);
+  });
+});
+
+test("waitForRollout cuts a request off at the deadline", async () => {
+  await withGateway(async (fake, market) => {
+    fake.rollouts = [rollout(ID_ONE, "TESTING", [])];
+    let first = true;
+    fake.route({
+      method: "GET",
+      prefix: `/api/v1/registry/repos/pkg/rollouts/${ID_ONE}`,
+      handler: async (req, res) => {
+        const slow = !first;
+        first = false;
+        if (slow) {
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
+        }
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(fake.rollouts[0]));
+      },
+    });
+    const started = Date.now();
+    const result = await market.waitForRollout("pkg", ID_ONE, {
+      timeoutMs: 1_100,
+      sleep: async (ms) => new Promise((resolve) => setTimeout(resolve, Math.min(ms, 1_000))),
+    });
+    assert.strictEqual(result.timedOut, true);
+    assert.ok(Date.now() - started < 1_450, "the slow request was waited out");
+  });
+});
+
+test("waitForRollout refuses a non-finite or negative timeout before sending anything", async () => {
+  await withGateway(async (fake, market) => {
+    fake.rollouts = [rollout(ID_ONE, "APPLIED", [])];
+    const before = fake.requests.length;
+    for (const timeoutMs of [Number.NaN, Number.POSITIVE_INFINITY, -1, "5", undefined]) {
+      await rejectsWith(market.waitForRollout("pkg", ID_ONE, { timeoutMs }), Err.GatewayInvalidArgumentError);
+    }
+    assert.strictEqual(fake.requests.length, before);
+    const zero = await market.waitForRollout("pkg", ID_ONE, { timeoutMs: 0 });
+    assert.strictEqual(zero.timedOut, false);
+  });
+});
+
+test("a retry's answer and later reads carry counts recomputed from the organizations", async () => {
+  await withGateway(async (fake, market) => {
+    fake.rollouts = [rollout(ID_ONE, "BEHIND", [consumer("t1", "APPLIED"), consumer("t2", "BEHIND", "STALE", "x")])];
+    const now = await market.retryRollout("pkg", ID_ONE);
+    assert.strictEqual(now.counts.BEHIND, 0);
+    assert.strictEqual(now.counts.WAITING, 1);
+    assert.strictEqual(now.counts.APPLIED, 1);
+    assert.strictEqual(now.counts.total, 2);
+    assert.strictEqual((await market.rollout("pkg", ID_ONE)).counts.WAITING, 1);
+  });
+});
+
 (async () => {
   for (const [name, fn] of pending) {
     try {

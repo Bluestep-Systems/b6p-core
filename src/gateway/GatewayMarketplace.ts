@@ -18,6 +18,7 @@ import type {
   JsonValue,
 } from "../types";
 import type { GatewayClient } from "./GatewayClient";
+import { redactTokenShapes } from "./GatewayToken";
 import type { GatewayGit } from "./GatewayGit";
 
 /**
@@ -107,7 +108,8 @@ export interface GatewayRolloutWaitOptions {
    */
   sleep?: (ms: number) => Promise<void>;
   /**
-   * The clock, in milliseconds. Defaults to `Date.now`.
+   * The clock, in milliseconds. Defaults to a monotonic clock (`performance.now`), so a wall-clock change does not
+   * lengthen or cut the wait.
    * @lastreviewed null
    */
   now?: () => number;
@@ -805,7 +807,7 @@ export class GatewayMarketplace {
     const answer = await this.client.requestDetailed(Http.Methods.GET, path);
     if (!isRecord(answer.body) || !Array.isArray(answer.body.rollouts)) {
       throw new Err.GatewayUnexpectedResponseError(
-        `GET ${path}: the answer is not a list of rollouts.`,
+        `GET ${redactTokenShapes(path)}: the answer is not a list of rollouts.`,
         answer.status,
         null
       );
@@ -864,14 +866,26 @@ export class GatewayMarketplace {
     options: GatewayRolloutWaitOptions
   ): Promise<GatewayRolloutWaitResult> {
     const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-    const now = options.now ?? Date.now;
+    if (typeof options.timeoutMs !== "number" || !Number.isFinite(options.timeoutMs) || options.timeoutMs < 0) {
+      throw invalid("wait timeout", "must be a finite number of milliseconds, zero or more; nothing was sent");
+    }
+    const now = options.now ?? (() => performance.now());
     const deadline = now() + options.timeoutMs;
     let pause = POLL_FIRST_MS;
     let unavailable = 0;
     let last: GatewayRollout | undefined;
     for (;;) {
+      // No request starts once the time is up; one that starts is cut off at the deadline (the first always starts).
+      const budget = deadline - now();
+      if (budget <= 0 && last !== undefined) {
+        return { rollout: last, timedOut: true };
+      }
       try {
-        last = await this.rollout(name, id);
+        const answered = await this.withinTime(this.rollout(name, id), budget);
+        if (answered === undefined) {
+          return this.timedOut(last);
+        }
+        last = answered;
         unavailable = 0;
         options.onProgress?.(last);
         if (isRolloutEnded(last.stage)) {
@@ -884,14 +898,7 @@ export class GatewayMarketplace {
       }
       const left = deadline - now();
       if (left <= 0) {
-        if (last === undefined) {
-          throw new Err.GatewayUnavailableError(
-            `Waiting for the rollout: the gateway did not answer before the time ran out.`,
-            null,
-            null
-          );
-        }
-        return { rollout: last, timedOut: true };
+        return this.timedOut(last);
       }
       await sleep(Math.min(pause, left));
       pause = Math.min(Math.ceil(pause * 1.5), POLL_LONGEST_MS);
@@ -968,6 +975,38 @@ export class GatewayMarketplace {
     }
   }
 
+  /**
+   * `request`'s answer, or `undefined` when `ms` run out first (the request is left to finish on its own). No limit
+   * when `ms` is not positive.
+   * @lastreviewed null
+   */
+  private async withinTime<T>(request: Promise<T>, ms: number): Promise<T | undefined> {
+    if (ms <= 0) {
+      return request;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), Math.min(ms, 2_147_483_647));
+    });
+    request.catch(() => undefined);
+    try {
+      return await Promise.race([request, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private timedOut(last: GatewayRollout | undefined): GatewayRolloutWaitResult {
+    if (last === undefined) {
+      throw new Err.GatewayUnavailableError(
+        "Waiting for the rollout: the gateway did not answer before the time ran out.",
+        null,
+        null
+      );
+    }
+    return { rollout: last, timedOut: true };
+  }
+
   private rolloutsPath(name: string): string {
     return `${this.repoPath(name)}/rollouts`;
   }
@@ -986,10 +1025,14 @@ export class GatewayMarketplace {
     subject: string,
     expectedId?: string
   ): GatewayRollout {
-    const rollout = parseRollout(answer.body, `The answer to ${method} ${path} (${subject})`, answer.status);
+    const rollout = parseRollout(
+      answer.body,
+      `The answer to ${method} ${redactTokenShapes(path)} (${subject})`,
+      answer.status
+    );
     if (rollout.repo !== repo || (expectedId !== undefined && rollout.id !== expectedId)) {
       throw new Err.GatewayUnexpectedResponseError(
-        `The answer to ${method} ${path} is for another rollout than the one asked for.`,
+        `The answer to ${method} ${redactTokenShapes(path)} is for another rollout than the one asked for.`,
         answer.status,
         null
       );

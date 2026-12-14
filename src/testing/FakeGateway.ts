@@ -11,6 +11,7 @@ import type {
   GatewayMarketplaceTombstone,
   GatewayMarketplaceRepoList,
   GatewayRollout,
+  GatewayRolloutCounts,
   GatewayMintedTokenBody,
   GatewayTokenRecord,
 } from "../types";
@@ -1014,6 +1015,11 @@ export class FakeGateway {
         consumer.attempts = 0;
       }
     }
+    const counts = { total: found.consumers.length } as GatewayRolloutCounts;
+    for (const key of Object.keys(found.counts) as (keyof GatewayRolloutCounts)[]) {
+      counts[key] = key === "total" ? found.consumers.length : found.consumers.filter((c) => c.status === key).length;
+    }
+    found.counts = counts;
     sendJson(res, 202, found);
   }
 
