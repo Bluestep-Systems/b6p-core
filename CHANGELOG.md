@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-14
+
 ### Added
 
 - Marketplace package rollouts (ClickUp 1k5g91bvcce): `core.gateway.marketplace.rollouts(name)`, `rollout(name, id)`,
