@@ -145,7 +145,9 @@ are load-bearing rather than stylistic — each records something this repo undi
   is independent of script sources and pins, takes every `gitUrl` from the listing, and refuses a
   clone of another repo or ref (`GatewayCloneMismatchError`) rather than prompting, and takes the consumer's `cwd` (never
   `process.cwd()`). A repo name becomes a folder name only when `dir` is omitted, and is then
-  checked as one plain segment; a malformed listing entry is skipped, not fatal.
+  checked as one plain segment; a malformed listing entry is skipped, not fatal. Its rollout calls (`rollouts`,
+  `rollout`, `retryRollout`, `waitForRollout`) only read and re-drive what the gateway does after a push: a stage or
+  consumer status the client does not know is `GatewayUnexpectedResponseError` (fail closed), never guessed.
 - **`core.gateway.kb` (`GatewayKb`) decides nothing for the user.** It never prompts: a pull that
   would overwrite throws `GatewayDirtyWorkingTreeError`, and a push the listing says the user cannot
   make (`canPush: false`, from a fresh listing, not a cached one) throws before any git request. It

@@ -1218,6 +1218,31 @@ export namespace Err {
   }
 
   /**
+   * `409 rollout-not-behind`: a retry named a rollout that is not `BEHIND` (or is being driven), so there is no
+   * organization left behind to apply again. Nothing was changed.
+   * @lastreviewed null
+   */
+  export class GatewayRolloutNotBehindError extends GatewayConflictError {
+    constructor(message: string) {
+      super(message, "rollout-not-behind");
+      this.name = "GatewayRolloutNotBehindError";
+    }
+  }
+
+  /**
+   * `422 consumers-unreadable`: a push to a marketplace repo was refused for good because an organization runs
+   * the package from a set applied before package locks existed, so which organizations it reaches is unknown until
+   * that set is applied again. The gateway names no organization.
+   * @lastreviewed null
+   */
+  export class GatewayConsumersUnreadableError extends GatewayError {
+    constructor(message: string) {
+      super(message, 422, "consumers-unreadable");
+      this.name = "GatewayConsumersUnreadableError";
+    }
+  }
+
+  /**
    * `413 too-large`: the request body exceeds what the gateway accepts.
    * @lastreviewed null
    */

@@ -9,9 +9,16 @@ import type {
   GatewayMarketplaceRepo,
   GatewayMarketplaceRepoMetadata,
   GatewayMarketplaceTombstone,
+  GatewayRollout,
+  GatewayRolloutActor,
+  GatewayRolloutConsumer,
+  GatewayRolloutConsumerStatus,
+  GatewayRolloutCounts,
+  GatewayRolloutStage,
   JsonValue,
 } from "../types";
 import type { GatewayClient } from "./GatewayClient";
+import { redactTokenShapes } from "./GatewayToken";
 import type { GatewayGit } from "./GatewayGit";
 
 /**
@@ -78,6 +85,102 @@ export interface GatewayMarketplacePullResult {
    * @lastreviewed null
    */
   from: string;
+}
+
+/**
+ * Options for {@link GatewayMarketplace.waitForRollout}.
+ * @lastreviewed null
+ */
+export interface GatewayRolloutWaitOptions {
+  /**
+   * How long to keep polling, in milliseconds, before giving up with `timedOut`.
+   * @lastreviewed null
+   */
+  timeoutMs: number;
+  /**
+   * Called with every answer, the first one included, so a consumer can print progress.
+   * @lastreviewed null
+   */
+  onProgress?: (rollout: GatewayRollout) => void;
+  /**
+   * Waits `ms`. Defaults to a timer; a test passes its own so it does not wait.
+   * @lastreviewed null
+   */
+  sleep?: (ms: number) => Promise<void>;
+  /**
+   * The clock, in milliseconds. Defaults to a monotonic clock (`performance.now`), so a wall-clock change does not
+   * lengthen or cut the wait.
+   * @lastreviewed null
+   */
+  now?: () => number;
+}
+
+/**
+ * What {@link GatewayMarketplace.waitForRollout} saw last.
+ * @lastreviewed null
+ */
+export interface GatewayRolloutWaitResult {
+  /**
+   * The last answer: ended, unless `timedOut`.
+   * @lastreviewed null
+   */
+  rollout: GatewayRollout;
+  /**
+   * Whether the time ran out while the rollout was still in progress.
+   * @lastreviewed null
+   */
+  timedOut: boolean;
+}
+
+const ROLLOUT_ID = /^[0-9a-f]{32}$/;
+const ROLLOUT_STAGES: ReadonlySet<string> = new Set<GatewayRolloutStage>([
+  "CHECKING",
+  "TESTING",
+  "MOVING",
+  "APPLYING",
+  "APPLIED",
+  "BEHIND",
+  "REFUSED",
+  "STALE_BASE",
+  "EXPIRED",
+  "NEEDS_A_PERSON",
+]);
+const ENDED_STAGES: ReadonlySet<string> = new Set<GatewayRolloutStage>([
+  "APPLIED",
+  "BEHIND",
+  "REFUSED",
+  "STALE_BASE",
+  "EXPIRED",
+  "NEEDS_A_PERSON",
+]);
+const CONSUMER_STATUSES: readonly GatewayRolloutConsumerStatus[] = [
+  "WAITING",
+  "PASSED",
+  "UNAVAILABLE_RETRYING",
+  "STALE_RETRYING",
+  "REFUSED",
+  "APPLIED",
+  "BEHIND",
+];
+/**
+ * The first pause between polls, and the longest, in milliseconds. The pause grows by half each poll.
+ * @lastreviewed null
+ */
+const POLL_FIRST_MS = 1_000;
+const POLL_LONGEST_MS = 10_000;
+/**
+ * How many answers in a row may be "the gateway is unavailable" before a wait gives up: a rollout is driven by the
+ * gateway, so a poll that fails for a moment says nothing about it.
+ * @lastreviewed null
+ */
+const POLL_UNAVAILABLE_LIMIT = 5;
+
+/**
+ * Whether a rollout is over: no pod drives it any more. A `BEHIND` one is over too, though a retry can re-drive it.
+ * @lastreviewed null
+ */
+export function isRolloutEnded(stage: GatewayRolloutStage): boolean {
+  return ENDED_STAGES.has(stage);
 }
 
 function isRecord(value: JsonValue | undefined): value is { [key: string]: JsonValue } {
@@ -168,6 +271,153 @@ function parseRepoEntry(value: JsonValue | undefined, subject: string, status: n
     throw bad("an archived flag that is not true or false");
   }
   return { name, description, defaultBranch, tags, gitUrl, website, topics, archived };
+}
+
+/**
+ * A rollout's code or reason: a short string or `null`. Anything else is a malformed answer.
+ * @lastreviewed null
+ */
+function optText(value: JsonValue | undefined): string | null | undefined {
+  return value === null || typeof value === "string" ? value : undefined;
+}
+
+function parseActor(value: JsonValue | undefined): GatewayRolloutActor | undefined {
+  if (!isRecord(value)) {
+    return undefined;
+  }
+  const { classid, seqnum } = value;
+  return typeof classid === "number" &&
+    Number.isInteger(classid) &&
+    typeof seqnum === "number" &&
+    Number.isInteger(seqnum)
+    ? { classid, seqnum }
+    : undefined;
+}
+
+function parseConsumer(value: JsonValue | undefined, bad: (what: string) => Error): GatewayRolloutConsumer {
+  if (!isRecord(value)) {
+    throw bad("an organization of the wrong shape");
+  }
+  const { tenant, sets, status, code, reason, attempts } = value;
+  if (typeof tenant !== "string" || INVISIBLE.test(tenant)) {
+    throw bad("an organization with no usable tenant");
+  }
+  if (!Array.isArray(sets) || !sets.every((s): s is string => typeof s === "string" && !INVISIBLE.test(s))) {
+    throw bad("an organization whose sets are not a list of plain strings");
+  }
+  if (typeof status !== "string" || !CONSUMER_STATUSES.includes(status as GatewayRolloutConsumerStatus)) {
+    throw bad("an organization with a status it does not know");
+  }
+  const parsedCode = optText(code);
+  const parsedReason = optText(reason);
+  if (parsedCode === undefined || parsedReason === undefined || (parsedCode !== null && INVISIBLE.test(parsedCode))) {
+    throw bad("an organization with no usable code or reason");
+  }
+  if (typeof attempts !== "number" || !Number.isInteger(attempts) || attempts < 0) {
+    throw bad("an organization with no usable attempts");
+  }
+  return {
+    tenant,
+    sets,
+    status: status as GatewayRolloutConsumerStatus,
+    code: parsedCode,
+    reason: parsedReason === null ? null : stripControl(parsedReason),
+    attempts,
+  };
+}
+
+/**
+ * Control characters out of text the gateway wrote, so it cannot move a terminal's cursor: each becomes a space.
+ * @lastreviewed null
+ */
+function stripControl(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, " ");
+}
+
+/**
+ * Check one rollout's shape. Throws `GatewayUnexpectedResponseError` naming what is wrong, never echoing a value.
+ * A stage or status this client does not know is a malformed answer: a wait could not tell whether it is over.
+ * @lastreviewed null
+ */
+function parseRollout(value: JsonValue | undefined, subject: string, status: number): GatewayRollout {
+  const bad = (what: string): Err.GatewayUnexpectedResponseError =>
+    new Err.GatewayUnexpectedResponseError(`${subject} has ${what}.`, status, null);
+  if (!isRecord(value)) {
+    throw bad("the wrong shape");
+  }
+  const { id, repo, pusher, pushedAt, commit, tags, stage, code, reason, retriedBy, updatedAt, counts, consumers } =
+    value;
+  if (typeof id !== "string" || !ROLLOUT_ID.test(id)) {
+    throw bad("no usable id");
+  }
+  if (typeof repo !== "string" || INVISIBLE.test(repo)) {
+    throw bad("no usable repo");
+  }
+  const parsedPusher = parseActor(pusher);
+  if (parsedPusher === undefined) {
+    throw bad("no usable pusher");
+  }
+  if (typeof pushedAt !== "string" || typeof updatedAt !== "string") {
+    throw bad("no usable times");
+  }
+  if (commit !== null && (typeof commit !== "string" || INVISIBLE.test(commit))) {
+    throw bad("no usable commit");
+  }
+  if (
+    !Array.isArray(tags) ||
+    !tags.every((t) => isRecord(t) && typeof t.tag === "string" && typeof t.commit === "string")
+  ) {
+    throw bad("tags that are not (tag, commit) pairs");
+  }
+  if (typeof stage !== "string" || !ROLLOUT_STAGES.has(stage)) {
+    throw bad("a stage it does not know");
+  }
+  const parsedCode = optText(code);
+  const parsedReason = optText(reason);
+  if (parsedCode === undefined || parsedReason === undefined || (parsedCode !== null && INVISIBLE.test(parsedCode))) {
+    throw bad("no usable code or reason");
+  }
+  let parsedRetried: GatewayRollout["retriedBy"] = null;
+  if (retriedBy !== null && retriedBy !== undefined) {
+    const actor = parseActor(retriedBy);
+    const at = isRecord(retriedBy) ? retriedBy.at : undefined;
+    if (actor === undefined || typeof at !== "string") {
+      throw bad("no usable retriedBy");
+    }
+    parsedRetried = { ...actor, at };
+  }
+  if (!isRecord(counts) || typeof counts.total !== "number") {
+    throw bad("no usable counts");
+  }
+  const parsedCounts = { total: counts.total } as GatewayRolloutCounts;
+  for (const key of CONSUMER_STATUSES) {
+    const n = counts[key];
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 0) {
+      throw bad("no usable counts");
+    }
+    parsedCounts[key] = n;
+  }
+  if (!Array.isArray(consumers)) {
+    throw bad("no list of organizations");
+  }
+  return {
+    id,
+    repo,
+    pusher: parsedPusher,
+    pushedAt,
+    commit,
+    tags: tags.map((t) => ({
+      tag: String((t as { tag: JsonValue }).tag),
+      commit: String((t as { commit: JsonValue }).commit),
+    })),
+    stage: stage as GatewayRolloutStage,
+    code: parsedCode,
+    reason: parsedReason === null ? null : stripControl(parsedReason),
+    retriedBy: parsedRetried,
+    updatedAt,
+    counts: parsedCounts,
+    consumers: consumers.map((c) => parseConsumer(c, bad)),
+  };
 }
 
 /**
@@ -538,6 +788,123 @@ export class GatewayMarketplace {
    * @throws {Err.GatewayError} a subclass for any other gateway failure
    * @lastreviewed null
    */
+  /**
+   * The rollouts of a marketplace repo's pushes, the newest push first (`GET /api/v1/registry/repos/{name}/rollouts`,
+   * scope `registry:push`, a fleet super). A rollout is what the gateway does after a push to a marketplace repo: it
+   * tests the push against every organization that runs the package, moves the repo, and applies it to each one as
+   * the pusher. The gateway keeps a rollout's record for a limited time.
+   *
+   * @throws {Err.GatewayInvalidArgumentError} `name` is not a marketplace repo name; nothing was sent
+   * @throws {Err.GatewayNotFoundError} `404 not-found`: no such repo
+   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: not a fleet super
+   * @throws {Err.GatewayScopeError} `403 scope-missing`: the token lacks `registry:push`
+   * @throws {Err.GatewayUnexpectedResponseError} an answer of the wrong shape
+   * @lastreviewed null
+   */
+  async rollouts(name: string): Promise<GatewayRollout[]> {
+    this.requireName("name", name);
+    const path = this.rolloutsPath(name);
+    const answer = await this.client.requestDetailed(Http.Methods.GET, path);
+    if (!isRecord(answer.body) || !Array.isArray(answer.body.rollouts)) {
+      throw new Err.GatewayUnexpectedResponseError(
+        `GET ${redactTokenShapes(path)}: the answer is not a list of rollouts.`,
+        answer.status,
+        null
+      );
+    }
+    return answer.body.rollouts.map((entry, index) =>
+      this.rolloutAnswer("GET", path, { status: answer.status, body: entry }, name, `entry ${index}`)
+    );
+  }
+
+  /**
+   * One rollout of a marketplace repo, by its id (`GET .../rollouts/{id}`, the same rules as {@link rollouts}).
+   *
+   * @param id the rollout's id: 32 lowercase hex digits
+   * @throws {Err.GatewayInvalidArgumentError} `name` or `id` is not well formed; nothing was sent
+   * @throws {Err.GatewayNotFoundError} `404 not-found`: no such repo, or no record of that rollout (it never existed, or
+   *   its record expired)
+   * @lastreviewed null
+   */
+  async rollout(name: string, id: string): Promise<GatewayRollout> {
+    this.requireName("name", name);
+    this.requireRolloutId(id);
+    const path = `${this.rolloutsPath(name)}/${id}`;
+    const answer = await this.client.requestDetailed(Http.Methods.GET, path);
+    return this.rolloutAnswer("GET", path, answer, name, "the rollout", id);
+  }
+
+  /**
+   * Applies a `BEHIND` rollout's organizations again (`POST .../rollouts/{id}/retry`, a fleet super holding
+   * `registry:push`): each organization left behind is applied as the original pusher; the gateway records who
+   * retried. The answer is the rollout as it now stands, normally `APPLYING`: poll it with {@link waitForRollout}.
+   *
+   * @throws {Err.GatewayRolloutNotBehindError} `409 rollout-not-behind`: nothing is left behind to apply again
+   * @throws {Err.GatewayUnavailableError} `503 rollout-unavailable`: that gateway replica is shutting down; retry
+   * @throws {Err.GatewayNotFoundError} `404 not-found`
+   * @lastreviewed null
+   */
+  async retryRollout(name: string, id: string): Promise<GatewayRollout> {
+    this.requireName("name", name);
+    this.requireRolloutId(id);
+    const path = `${this.rolloutsPath(name)}/${id}/retry`;
+    const answer = await this.client.requestDetailed(Http.Methods.POST, path);
+    return this.rolloutAnswer("POST", path, answer, name, "the retry answer", id);
+  }
+
+  /**
+   * Polls a rollout until it is over (see {@link isRolloutEnded}) or `options.timeoutMs` runs out. The pause between
+   * polls starts at one second and grows by half to ten. A few answers in a row of "unavailable" are tolerated (the
+   * gateway drives the rollout whether or not it can be asked); any other error ends the wait and is thrown.
+   *
+   * @throws {Err.GatewayError} the same errors as {@link rollout}
+   * @lastreviewed null
+   */
+  async waitForRollout(
+    name: string,
+    id: string,
+    options: GatewayRolloutWaitOptions
+  ): Promise<GatewayRolloutWaitResult> {
+    const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    if (typeof options.timeoutMs !== "number" || !Number.isFinite(options.timeoutMs) || options.timeoutMs < 0) {
+      throw invalid("wait timeout", "must be a finite number of milliseconds, zero or more; nothing was sent");
+    }
+    const now = options.now ?? (() => performance.now());
+    const deadline = now() + options.timeoutMs;
+    let pause = POLL_FIRST_MS;
+    let unavailable = 0;
+    let last: GatewayRollout | undefined;
+    for (;;) {
+      // No request starts once the time is up; one that starts is cut off at the deadline (the first always starts).
+      const budget = deadline - now();
+      if (budget <= 0 && last !== undefined) {
+        return { rollout: last, timedOut: true };
+      }
+      try {
+        const answered = await this.withinTime(this.rollout(name, id), budget);
+        if (answered === undefined) {
+          return this.timedOut(last);
+        }
+        last = answered;
+        unavailable = 0;
+        options.onProgress?.(last);
+        if (isRolloutEnded(last.stage)) {
+          return { rollout: last, timedOut: false };
+        }
+      } catch (error) {
+        if (!(error instanceof Err.GatewayUnavailableError) || ++unavailable >= POLL_UNAVAILABLE_LIMIT) {
+          throw error;
+        }
+      }
+      const left = deadline - now();
+      if (left <= 0) {
+        return this.timedOut(last);
+      }
+      await sleep(Math.min(pause, left));
+      pause = Math.min(Math.ceil(pause * 1.5), POLL_LONGEST_MS);
+    }
+  }
+
   async tombstones(): Promise<GatewayMarketplaceTombstone[]> {
     const body = await this.client.getJson(Gateway.Paths.REGISTRY_TOMBSTONES);
     if (!isRecord(body) || !Array.isArray(body.tombstones)) {
@@ -606,6 +973,71 @@ export class GatewayMarketplace {
     if (!isRepoName(name)) {
       throw invalid(field, NAME_RULE);
     }
+  }
+
+  /**
+   * `request`'s answer, or `undefined` when `ms` run out first (the request is left to finish on its own). No limit
+   * when `ms` is not positive.
+   * @lastreviewed null
+   */
+  private async withinTime<T>(request: Promise<T>, ms: number): Promise<T | undefined> {
+    if (ms <= 0) {
+      return request;
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const expired = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), Math.min(ms, 2_147_483_647));
+    });
+    request.catch(() => undefined);
+    try {
+      return await Promise.race([request, expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private timedOut(last: GatewayRollout | undefined): GatewayRolloutWaitResult {
+    if (last === undefined) {
+      throw new Err.GatewayUnavailableError(
+        "Waiting for the rollout: the gateway did not answer before the time ran out.",
+        null,
+        null
+      );
+    }
+    return { rollout: last, timedOut: true };
+  }
+
+  private rolloutsPath(name: string): string {
+    return `${this.repoPath(name)}/rollouts`;
+  }
+
+  private requireRolloutId(id: unknown): asserts id is string {
+    if (typeof id !== "string" || !ROLLOUT_ID.test(id)) {
+      throw invalid("rollout id", "must be 32 lowercase hex digits (as `b6p marketplace push-status` shows it)");
+    }
+  }
+
+  private rolloutAnswer(
+    method: string,
+    path: string,
+    answer: { status: number; body: JsonValue | undefined },
+    repo: string,
+    subject: string,
+    expectedId?: string
+  ): GatewayRollout {
+    const rollout = parseRollout(
+      answer.body,
+      `The answer to ${method} ${redactTokenShapes(path)} (${subject})`,
+      answer.status
+    );
+    if (rollout.repo !== repo || (expectedId !== undefined && rollout.id !== expectedId)) {
+      throw new Err.GatewayUnexpectedResponseError(
+        `The answer to ${method} ${redactTokenShapes(path)} is for another rollout than the one asked for.`,
+        answer.status,
+        null
+      );
+    }
+    return rollout;
   }
 
   private repoPath(name: string): string {

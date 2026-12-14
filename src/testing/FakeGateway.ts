@@ -10,6 +10,8 @@ import type {
   GatewayMarketplaceRepo,
   GatewayMarketplaceTombstone,
   GatewayMarketplaceRepoList,
+  GatewayRollout,
+  GatewayRolloutCounts,
   GatewayMintedTokenBody,
   GatewayTokenRecord,
 } from "../types";
@@ -306,7 +308,9 @@ export interface FakeGatewayRoute {
  * repo lifecycle (`GET`, `PATCH` and `DELETE /api/v1/registry/repos/{name}`, `POST .../archive`, `.../unarchive`
  * and `.../rename`, `GET /api/v1/registry/tombstones`, `DELETE /api/v1/registry/tombstones/{tombstone}`: `404`,
  * `409 repo-archived`, `409 repo-exists`, `409 not-archived`, `403 not-permitted` for a purge without
- * {@link historyManager}; see {@link tombstones}), the self-service token routes
+ * {@link historyManager}; see {@link tombstones}), the package rollout routes (`GET /api/v1/registry/repos/{name}/rollouts`, `.../rollouts/{id}`
+ * and `POST .../rollouts/{id}/retry`, scope `registry:push`: `403 not-permitted` unless {@link fleetSuper}, `404`,
+ * `409 rollout-not-behind`; see {@link rollouts}), the self-service token routes
  * (`GET`/`POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `POST /api/v1/tokens/{id}/rotate`,
  * scope `tokens:self`, with `scope-escalation` and `alias-taken`; refreshable tokens, as web-global
  * proposed them under CU-1k5g91btqvr: `PATCH /api/v1/tokens/{id}` `{refreshable}`, and a rotation's
@@ -431,6 +435,19 @@ export class FakeGateway {
    * @lastreviewed null
    */
   readonly tombstones = new Map<string, GatewayMarketplaceTombstone>();
+  /**
+   * The package rollouts the rollout routes answer, newest push first (the order the gateway answers in; a spec keeps
+   * it). `GET /api/v1/registry/repos/{name}/rollouts[/{id}]` and `POST .../{id}/retry` need `registry:push`; a
+   * spec edits a rollout in place to simulate the gateway driving it (`stage`, `consumers`, `counts`).
+   * @lastreviewed null
+   */
+  rollouts: GatewayRollout[] = [];
+  /**
+   * Whether the caller of the rollout routes is a fleet super. When `false` they answer `403 not-permitted`.
+   * Defaults to `true`.
+   * @lastreviewed null
+   */
+  fleetSuper = true;
   /**
    * Whether the caller of `DELETE /api/v1/registry/tombstones/{tombstone}` holds the history-manager grant. When
    * `false` the purge answers `403 not-permitted`, worded as the gateway words it. Defaults to `true`.
@@ -717,6 +734,13 @@ export class FakeGateway {
         }
         return;
       }
+      const rolloutRoute = this.rolloutRoute(method, url.pathname);
+      if (rolloutRoute) {
+        if (this.authorize(req, res, Gateway.Scopes.REGISTRY_PUSH)) {
+          this.handleRollout(rolloutRoute, res);
+        }
+        return;
+      }
       const lifecycle = this.lifecycleRoute(method, url.pathname);
       if (lifecycle) {
         const read = method === "GET" && lifecycle.name !== undefined && lifecycle.action === undefined;
@@ -921,6 +945,82 @@ export class FakeGateway {
       return { name: decoded, action };
     }
     return undefined;
+  }
+
+  /**
+   * The rollout route a request is, or `undefined`: `GET .../repos/{name}/rollouts`, `GET .../rollouts/{id}` or
+   * `POST .../rollouts/{id}/retry`.
+   * @lastreviewed null
+   */
+  private rolloutRoute(method: string, pathname: string): { name: string; id?: string; retry: boolean } | undefined {
+    const prefix = `${Gateway.Paths.REGISTRY_REPOS}/`;
+    if (!pathname.startsWith(prefix)) {
+      return undefined;
+    }
+    const [name, word, id, action, ...more] = pathname.slice(prefix.length).split("/");
+    if (word !== "rollouts" || more.length > 0) {
+      return undefined;
+    }
+    const decoded = safeDecode(name);
+    if (id === undefined) {
+      return method === "GET" ? { name: decoded, retry: false } : undefined;
+    }
+    if (action === undefined) {
+      return method === "GET" ? { name: decoded, id, retry: false } : undefined;
+    }
+    return action === "retry" && method === "POST" ? { name: decoded, id, retry: true } : undefined;
+  }
+
+  private handleRollout(route: { name: string; id?: string; retry: boolean }, res: http.ServerResponse): void {
+    const fail = (status: number, error: string, message: string): void => sendJson(res, status, { error, message });
+    if (!this.fleetSuper) {
+      fail(403, "not-permitted", "Marketplace rollouts are read by a super user");
+      return;
+    }
+    if (reservedOrInvalid(route.name)) {
+      fail(404, "not-found", "No such rollout");
+      return;
+    }
+    const ofRepo = this.rollouts.filter((r) => r.repo === route.name);
+    if (route.id === undefined) {
+      sendJson(res, 200, { rollouts: ofRepo });
+      return;
+    }
+    const found = ofRepo.find((r) => r.id === route.id);
+    if (!found) {
+      fail(404, "not-found", "No such rollout");
+      return;
+    }
+    if (!route.retry) {
+      sendJson(res, 200, found);
+      return;
+    }
+    if (found.stage !== "BEHIND") {
+      fail(
+        409,
+        "rollout-not-behind",
+        `This rollout is ${found.stage}, not BEHIND: there is no organization left behind to apply again`
+      );
+      return;
+    }
+    found.stage = "APPLYING";
+    found.code = null;
+    found.reason = null;
+    found.retriedBy = { classid: 1, seqnum: 2, at: new Date().toISOString() };
+    for (const consumer of found.consumers) {
+      if (consumer.status === "BEHIND") {
+        consumer.status = "WAITING";
+        consumer.code = null;
+        consumer.reason = null;
+        consumer.attempts = 0;
+      }
+    }
+    const counts = { total: found.consumers.length } as GatewayRolloutCounts;
+    for (const key of Object.keys(found.counts) as (keyof GatewayRolloutCounts)[]) {
+      counts[key] = key === "total" ? found.consumers.length : found.consumers.filter((c) => c.status === key).length;
+    }
+    found.counts = counts;
+    sendJson(res, 202, found);
   }
 
   private find(name: string): GatewayMarketplaceRepo | undefined {

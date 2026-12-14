@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Marketplace package rollouts (ClickUp 1k5g91bvcce): `core.gateway.marketplace.rollouts(name)`, `rollout(name, id)`,
+  `retryRollout(name, id)` and `waitForRollout(name, id, options)` read and re-drive what the gateway does after a push to a
+  marketplace repo (it tests the push against every organization that runs the package, moves the repo, and applies it
+  to each as the pusher). Typed results: `GatewayRollout` (stage, per-organization status and code, counts, `retriedBy`),
+  `GatewayRolloutStage`, `GatewayRolloutConsumerStatus`, `GatewayRolloutCode`; `isRolloutEnded`. New errors
+  `GatewayRolloutNotBehindError` (`409 rollout-not-behind`) and `GatewayConsumersUnreadableError`
+  (`422 consumers-unreadable`). `FakeGateway` simulates the three routes (`rollouts`, `fleetSuper`).
+
 ## [1.11.0] - 2026-12-11
 
 ### Added

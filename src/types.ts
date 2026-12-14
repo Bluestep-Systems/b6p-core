@@ -1142,6 +1142,168 @@ export interface GatewayMarketplaceRepoList {
 }
 
 /**
+ * Where a marketplace package rollout stands, as `GET /api/v1/registry/repos/{name}/rollouts` answers it. The first
+ * four are in progress; the rest are where it ended.
+ * @lastreviewed null
+ */
+export type GatewayRolloutStage =
+  | "CHECKING"
+  | "TESTING"
+  | "MOVING"
+  | "APPLYING"
+  | "APPLIED"
+  | "BEHIND"
+  | "REFUSED"
+  | "STALE_BASE"
+  | "EXPIRED"
+  | "NEEDS_A_PERSON";
+
+/**
+ * Where one organization stands in a rollout.
+ * @lastreviewed null
+ */
+export type GatewayRolloutConsumerStatus =
+  "WAITING" | "PASSED" | "UNAVAILABLE_RETRYING" | "STALE_RETRYING" | "REFUSED" | "APPLIED" | "BEHIND";
+
+/**
+ * The codes the gateway gives for why a rollout, or one organization in it, did not go through. The list is the
+ * gateway's at the time of writing; {@link GatewayRolloutCode} also admits a code added since, so an older client
+ * still shows it.
+ * @lastreviewed null
+ */
+export type GatewayRolloutKnownCode =
+  | "TENANT_ABSENT"
+  | "ACTING_USER_UNKNOWN"
+  | "NOT_PERMITTED"
+  | "SET_NOT_FOUND"
+  | "PACKAGE_NOT_USED"
+  | "TEST_FAILED"
+  | "DRIFTED"
+  | "VERSION_CONFLICT"
+  | "UNAVAILABLE"
+  | "STALE"
+  | "UNKNOWN"
+  | "PUSHER_AUTHORITY_LOST"
+  | "SIGNING_UNCONFIGURED"
+  | "RELAY_REFUSED"
+  | "UNREADABLE"
+  | "STALE_BASE"
+  | "EXPIRED"
+  | "BUSY"
+  | "UNPROTECTED"
+  | "ORPHANED"
+  | "NOT_ADMITTED"
+  | "PARTIALLY_MOVED"
+  | "ATTEMPTS_EXHAUSTED";
+
+/**
+ * A rollout or organization code: one of {@link GatewayRolloutKnownCode}, or one a newer gateway added.
+ * @lastreviewed null
+ */
+export type GatewayRolloutCode = GatewayRolloutKnownCode | (string & {});
+
+/**
+ * A person as a rollout names them: the user's class id and sequence number in their organization. Never a name.
+ * @lastreviewed null
+ */
+export interface GatewayRolloutActor {
+  classid: number;
+  seqnum: number;
+}
+
+/**
+ * One organization in a rollout.
+ * @lastreviewed null
+ */
+export interface GatewayRolloutConsumer {
+  /**
+   * The organization's tenant, as the gateway names it.
+   * @lastreviewed null
+   */
+  tenant: string;
+  /**
+   * The sets in it that run the package; they move together.
+   * @lastreviewed null
+   */
+  sets: string[];
+  status: GatewayRolloutConsumerStatus;
+  /**
+   * Why it did not go through (or is being asked again); `null` while nothing went wrong.
+   * @lastreviewed null
+   */
+  code: GatewayRolloutCode | null;
+  /**
+   * The words beside `code`, as web or the gateway gave them; `null` when `code` is.
+   * @lastreviewed null
+   */
+  reason: string | null;
+  /**
+   * How many calls this pass has made for it.
+   * @lastreviewed null
+   */
+  attempts: number;
+}
+
+/**
+ * The organizations of a rollout counted by status, and the total.
+ * @lastreviewed null
+ */
+export type GatewayRolloutCounts = Record<GatewayRolloutConsumerStatus, number> & { total: number };
+
+/**
+ * One marketplace package rollout: a push held as pending, tested against every organization that runs the package
+ * and then applied to each as the pusher.
+ * @lastreviewed null
+ */
+export interface GatewayRollout {
+  /**
+   * The pending id (32 lowercase hex digits).
+   * @lastreviewed null
+   */
+  id: string;
+  /**
+   * The marketplace repo.
+   * @lastreviewed null
+   */
+  repo: string;
+  pusher: GatewayRolloutActor;
+  /**
+   * When the push was made, as the gateway wrote it (ISO 8601).
+   * @lastreviewed null
+   */
+  pushedAt: string;
+  /**
+   * The commit the organizations move to; `null` when the gateway has not recorded one.
+   * @lastreviewed null
+   */
+  commit: string | null;
+  /**
+   * The tags the push adds, as (tag, commit) pairs.
+   * @lastreviewed null
+   */
+  tags: { tag: string; commit: string }[];
+  stage: GatewayRolloutStage;
+  /**
+   * Why it ended where it did; `null` when nothing went wrong.
+   * @lastreviewed null
+   */
+  code: GatewayRolloutCode | null;
+  reason: string | null;
+  /**
+   * Who last retried it (a fleet super), and when; `null` when it was never retried.
+   * @lastreviewed null
+   */
+  retriedBy: (GatewayRolloutActor & { at: string }) | null;
+  /**
+   * When the gateway last changed its record (ISO 8601).
+   * @lastreviewed null
+   */
+  updatedAt: string;
+  counts: GatewayRolloutCounts;
+  consumers: GatewayRolloutConsumer[];
+}
+
+/**
  * One of the caller's own access tokens, as `GET /api/v1/tokens` lists it. The secret is never
  * listed.
  * @lastreviewed null
