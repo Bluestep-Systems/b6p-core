@@ -12,6 +12,8 @@ on:
   push:
     branches: [master]
   pull_request:
+    # ready_for_review is added so a draft PR gets its Windows run when it is marked ready.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 # Least privilege: read-only is all validation needs.
 permissions:
@@ -72,8 +74,14 @@ jobs:
         run: npm test
 
   # The suite must pass on Windows as well as POSIX (see test/README.md).
+  # Windows minutes count double and the suite runs ~6x slower there, so this job is most of the
+  # repo's Actions use. It waits for the Linux jobs and is skipped on a draft PR: it runs on pushes
+  # to master and on PRs that are ready for review. Every PR still gets a Windows run before it can merge,
+  # because GitHub does not merge a draft.
   validate-windows:
     name: Validate (Windows, Node 24)
+    needs: validate
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: windows-latest
 
     steps:

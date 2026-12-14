@@ -7,6 +7,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- CI's Windows job runs only after the Linux jobs pass, and is skipped on draft PRs (ClickUp 1k5g91bvezv). It still runs
+  on pushes to master and when a PR is marked ready for review, so every PR still gets a Windows run before it can merge.
+
 ## [1.12.0] - 2026-12-14
 
 ### Added
