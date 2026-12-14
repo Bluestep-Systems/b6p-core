@@ -132,8 +132,13 @@ export type {
   GatewaySignInCode,
   GatewaySignInStatus,
 } from "./gateway/GatewaySignIn";
-export { GatewayMarketplace } from "./gateway/GatewayMarketplace";
-export type { GatewayMarketplacePullOptions, GatewayMarketplacePullResult } from "./gateway/GatewayMarketplace";
+export { GatewayMarketplace, isRolloutEnded } from "./gateway/GatewayMarketplace";
+export type {
+  GatewayMarketplacePullOptions,
+  GatewayMarketplacePullResult,
+  GatewayRolloutWaitOptions,
+  GatewayRolloutWaitResult,
+} from "./gateway/GatewayMarketplace";
 export { GatewayKb } from "./gateway/GatewayKb";
 export type {
   GatewayKbListOptions,
@@ -331,6 +336,14 @@ export type {
   GatewayMarketplaceCreateResult,
   GatewayMarketplaceTombstone,
   GatewayMarketplaceRepoList,
+  GatewayRollout,
+  GatewayRolloutActor,
+  GatewayRolloutCode,
+  GatewayRolloutConsumer,
+  GatewayRolloutConsumerStatus,
+  GatewayRolloutCounts,
+  GatewayRolloutKnownCode,
+  GatewayRolloutStage,
   GatewayCreatedToken,
   GatewayExpiryCap,
   GatewayMintedToken,

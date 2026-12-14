@@ -416,6 +416,8 @@ Failures are typed, all extending `Err.GatewayError` (`status`, `code`):
 | `GatewayRepoArchivedError`                                            | `409 repo-archived`: the marketplace repo is archived, so it cannot be pushed to, edited or renamed; unarchive it first (a `GatewayConflictError`) |
 | `GatewayNotArchivedError`                                             | `409 not-archived`: a purge of a tombstone that is not archived (a `GatewayConflictError`) |
 | `GatewayRewriteInProgressError`                                       | `409 rewrite-in-progress`: another change holds the repo; retry shortly (a `GatewayConflictError`)                                                                                                                                                              |
+| `GatewayRolloutNotBehindError` | `409 rollout-not-behind`: a retry of a package rollout that is not `BEHIND` (a `GatewayConflictError`) |
+| `GatewayConsumersUnreadableError` | `422 consumers-unreadable`: a push was refused for good because an organization runs the package from a set applied before package locks existed |
 | `GatewayForgeUnavailableError`                                        | `502 forge-unavailable` (a `GatewayUnavailableError`); a repo create may have left an empty repo, and calling it again adopts it                                                                                                                                |
 | `GatewayUnavailableError`                                             | `502`/`503`/`504`, a network failure or a timeout                                                                                                                                                                                                               |
 | `GatewayUnexpectedResponseError`                                      | any other status, a redirect (`code: "redirect-refused"`, not followed), or a 2xx body that is not JSON                                                                                                                                                         |
@@ -564,7 +566,8 @@ await core.gateway.tokens.create({ alias: "ci", scopes: ["kb:read"], refreshable
 `core.gateway.marketplace` ([`GatewayMarketplace`](src/gateway/GatewayMarketplace.ts)) lists the
 marketplace repos (name, description, default branch, tags, `gitUrl`; the body is validated) and
 pulls a plain working clone of one, and creates a new one (`create`, below). It is unrelated to any
-script's sources or pins. Core has no push of its own: a marketplace repo is pushed with plain `git`.
+script's sources or pins. Core has no push of its own: a marketplace repo is pushed with plain `git`. The push
+returns at once; what the gateway then does with it is read through `rollouts`, `rollout` and `waitForRollout` (below).
 
 ```typescript
 const repos = await core.gateway.marketplace.list();
@@ -581,7 +584,28 @@ const renamed = await core.gateway.marketplace.rename("kb", "kb-core"); // then 
 const tombstone = await core.gateway.marketplace.delete("kb-core"); // "_deleted-42-kb-core"; nothing is destroyed
 const deleted = await core.gateway.marketplace.tombstones(); // [{ tombstone, deletedName, id, archived }]
 await core.gateway.marketplace.purge(tombstone); // for good; also needs the history-manager grant
+
+// Package rollouts (registry:push, a fleet super): what the gateway does after a push to a marketplace repo.
+const rollouts = await core.gateway.marketplace.rollouts("pkg"); // newest push first: GatewayRollout[]
+const one = await core.gateway.marketplace.rollout("pkg", rollouts[0].id); // by its 32-hex-digit pending id
+const { rollout, timedOut } = await core.gateway.marketplace.waitForRollout("pkg", one.id, {
+  timeoutMs: 600_000,
+  onProgress: (r) => console.log(r.stage, r.counts), // every poll, the first included
+});
+await core.gateway.marketplace.retryRollout("pkg", one.id); // a BEHIND rollout: apply the left-behind organizations again
 ```
+
+A **rollout** is the gateway's handling of one push to a marketplace repo: it tests the push against every organization
+that runs the package, moves the repo, and applies the push to each organization as the pusher. `rollouts`,
+`rollout` and `retryRollout` call `GET .../repos/{name}/rollouts`, `GET .../rollouts/{id}` and
+`POST .../rollouts/{id}/retry`; each needs `registry:push` held by a fleet super (`GatewayNotPermittedError` otherwise).
+A `GatewayRollout` carries the `stage` (`CHECKING`, `TESTING`, `MOVING`, `APPLYING` while in progress; `APPLIED`, `BEHIND`,
+`REFUSED`, `STALE_BASE`, `EXPIRED`, `NEEDS_A_PERSON` once ended, see `isRolloutEnded`), the `counts` of organizations by status,
+each organization with its `status`, `code` and `reason`, and `retriedBy`. A stage or status the client does not know is a
+`GatewayUnexpectedResponseError` (a wait could not tell whether it is over); a `code` it does not know is passed through.
+`waitForRollout` polls with a pause that starts at one second and grows by half to ten, tolerates four `GatewayUnavailableError` answers
+in a row, and returns the last answer with `timedOut: true` when `timeoutMs` runs out. A `BEHIND` rollout is ended, so the wait
+returns it; `retryRollout` re-drives it and the wait can follow.
 
 `create` (`POST /api/v1/registry/repos`, scope `registry:push`, a fleet super) makes a private, empty repo with default
 branch `main`, protected, with the metadata given (`description`, `website`, `topics`; only what is given is sent, and the

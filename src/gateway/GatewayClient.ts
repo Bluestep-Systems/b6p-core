@@ -440,6 +440,11 @@ export function gatewayErrorFor(status: number, bodyText: string, what: string, 
       if (code === "rewrite-in-progress") {
         return new Err.GatewayRewriteInProgressError(msg("another change holds the repo; nothing was changed"));
       }
+      if (code === "rollout-not-behind") {
+        return new Err.GatewayRolloutNotBehindError(
+          msg("the rollout is not BEHIND, so no organization is left behind to apply again")
+        );
+      }
       // Only the git routes' conflicts (a push that does not build on the head; a bodyless 409 from
       // the git proxy) are about a branch head. Any other 409 code is some other conflict.
       if (code === null || code === "non-fast-forward") {
@@ -458,6 +463,17 @@ export function gatewayErrorFor(status: number, bodyText: string, what: string, 
       );
     case 413:
       return new Err.GatewayTooLargeError(msg("the request is larger than the gateway accepts"), code);
+    case 422:
+      if (code === "consumers-unreadable") {
+        return new Err.GatewayConsumersUnreadableError(
+          msg("the gateway cannot tell which organizations take this package, so the push is refused")
+        );
+      }
+      return new Err.GatewayUnexpectedResponseError(
+        msg("the gateway answered with an unexpected status"),
+        status,
+        code
+      );
     case 503:
       if (code === "registry-unavailable") {
         return new Err.GatewayUnavailableError(
