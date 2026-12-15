@@ -99,6 +99,16 @@ export type {
   ComponentRef,
 } from "./component/ComponentService";
 
+// ─── GitSites ────────────────────────────────────────────────────────
+export { GitSiteService, isGitSiteDeployEnded } from "./gitsite/GitSiteService";
+export type { GitSiteContext } from "./gitsite/GitSiteContext";
+export type {
+  GitSiteDeployState,
+  GitSiteDeployStatus,
+  GitSiteRepoRef,
+  GitSiteWaitOptions,
+} from "./gitsite/GitSiteService";
+
 // ─── Schema apply ────────────────────────────────────────────────────
 export { SchemaService } from "./schema/SchemaService";
 export type { SchemaContext } from "./schema/SchemaContext";

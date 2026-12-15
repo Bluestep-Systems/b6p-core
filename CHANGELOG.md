@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- GitSite deploys (ClickUp 1k5g91bvg53): `core.gitSite` (`GitSiteService`) queues a deploy of one GitSite (`deploy(origin, siteId)`) or of
+  every GitSite fed by a BlueStep Git repository (`deployFromRepo(origin, repoName)`), reads a site's deploy status
+  (`status`), and waits for it to end (`waitForDeploy`, `waitForDeploys`; a timeout returns the last status). The mutations
+  are sent once, never repeated. `GitSiteService.parseRepoUrl` reads `https://<host>/git/general/<name>.git`. Typed results:
+  `GitSiteDeployStatus`, `GitSiteDeployState`, `GitSiteRepoRef`, `GitSiteWaitOptions`; `isGitSiteDeployEnded`. New errors
+  `GitSiteError`, `GitSiteUrlError`, `GitSiteOperationError` (`codes`: `NOT_FOUND`, `PRECONDITION`, `FORBIDDEN`) and
+  `GitSiteHttpError`. Needs a web release that has `deployGitSite`.
+
 ### Changed
 
 - CI's Windows job runs only after the Linux jobs pass, and is skipped on draft PRs (ClickUp 1k5g91bvezv). It still runs

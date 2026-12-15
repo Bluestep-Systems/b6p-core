@@ -1902,4 +1902,70 @@ export namespace Err {
       this.name = "ComponentHttpError";
     }
   }
+
+  // GitSite Errors
+
+  /**
+   * Base class for GitSite deploy operation failures (deploy, status).
+   * @lastreviewed null
+   */
+  export class GitSiteError extends Error {
+    constructor(message: string) {
+      super(message);
+      this.name = "GitSiteError";
+    }
+  }
+
+  /**
+   * Error thrown when a string is not a general git repo URL (`https://<host>/git/general/<name>.git`) or an origin
+   * is not an https origin.
+   * @lastreviewed null
+   */
+  export class GitSiteUrlError extends GitSiteError {
+    constructor(message: string) {
+      super(message);
+      this.name = "GitSiteUrlError";
+    }
+  }
+
+  /**
+   * Error thrown when a GitSite GraphQL operation does not produce a result.
+   *
+   * With `fromPlatform` true the platform refused: `messages` carries its own GraphQL error messages verbatim and
+   * `codes` their `extensions.code` values without repeats (`NOT_FOUND`, `PRECONDITION` or `FORBIDDEN` for a
+   * refusal of a deploy or status read; none of them names an id). With `fromPlatform` false the answer was
+   * malformed and the message is this client's own diagnosis: the outcome of the operation is then unknown, and a
+   * consumer must not present the message as the platform's.
+   * @lastreviewed null
+   */
+  export class GitSiteOperationError extends GitSiteError {
+    /** Whether the platform sent the messages; false for this client's own diagnosis. @lastreviewed null */
+    readonly fromPlatform: boolean;
+    /** The platform's error codes, without repeats; empty when it sent none. @lastreviewed null */
+    readonly codes: readonly string[];
+    constructor(
+      public readonly messages: string[],
+      detail: { fromPlatform?: boolean; codes?: readonly string[] } = {}
+    ) {
+      super(messages.join("\n"));
+      this.name = "GitSiteOperationError";
+      this.fromPlatform = detail.fromPlatform === true;
+      this.codes = detail.codes ?? [];
+    }
+  }
+
+  /**
+   * Error thrown when a GitSite operation's answer is a non-OK HTTP status with no GraphQL errors in it: a proxy or
+   * gateway page, not the platform's answer. The outcome of the operation is unknown.
+   * @lastreviewed null
+   */
+  export class GitSiteHttpError extends GitSiteError {
+    constructor(
+      public readonly status: number,
+      bodyStart: string
+    ) {
+      super(`The platform answered HTTP ${status} with no GraphQL answer` + (bodyStart ? `: ${bodyStart}` : ""));
+      this.name = "GitSiteHttpError";
+    }
+  }
 }
