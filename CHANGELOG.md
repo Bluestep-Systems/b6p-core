@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-12-14
+
 ### Added
 
 - GitSite deploys (ClickUp 1k5g91bvg53): `core.gitSite` (`GitSiteService`) queues a deploy of one GitSite (`deploy(origin, siteId)`) or of
