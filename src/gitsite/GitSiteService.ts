@@ -216,21 +216,25 @@ export class GitSiteService {
    * return the last status read: a timeout is not an error, the caller sees a status that has not ended. Progress
    * goes to the logger per observed transition, not per poll.
    *
-   * A read that fails in transport (a 5xx with no GraphQL answer, the session's retries used up, a timeout) does not
-   * end the wait: the deploy goes on, so the next read is tried, up to five in a row. A refusal (the site was
-   * deleted, the caller's rights changed) is thrown.
+   * A read that fails in transport (a 5xx with no GraphQL answer, the session's retries used up, a timeout, a
+   * response cut off mid-body) does not end the wait: the deploy goes on, so the next read is tried, up to five in
+   * a row. A refusal (the site was deleted, the caller's rights changed) is thrown. The caller's signal and the
+   * deadline bound each read in flight, and an abort is never answered with a status.
    * @throws Err.GitSiteOperationError on a refusal
    * @lastreviewed null
    */
   async waitForDeploy(origin: string, siteId: string, options: GitSiteWaitOptions = {}): Promise<GitSiteDeployStatus> {
     const base = GitSiteService.bareOrigin(origin);
-    return this.waitUntil(base, siteId, GitSiteService.deadlineOf(options.timeoutMs), options);
+    const [result] = await this.pollAll(base, [siteId], [null], options);
+    return result;
   }
 
   /**
-   * {@link waitForDeploy} for every status in `statuses` (typically what {@link deployFromRepo} returned), polled
-   * together under one shared deadline. The answer holds one status per input, in input order; ones that had already
-   * ended are not read again. An empty input answers an empty list at once.
+   * {@link waitForDeploy} for every status in `statuses` (typically what {@link deployFromRepo} returned) under one
+   * shared deadline. The sites are read one at a time, never concurrently (the session behind the service is not
+   * safe for overlapping requests), round after round. The answer holds one status per input, in input order; ones
+   * that had already ended are not read again. The first refusal ends the whole wait. An empty input answers an
+   * empty list at once.
    * @lastreviewed null
    */
   async waitForDeploys(
@@ -239,65 +243,145 @@ export class GitSiteService {
     options: GitSiteWaitOptions = {}
   ): Promise<GitSiteDeployStatus[]> {
     const base = GitSiteService.bareOrigin(origin);
-    const deadline = GitSiteService.deadlineOf(options.timeoutMs);
-    return Promise.all(
-      statuses.map((s) => (isGitSiteDeployEnded(s) ? s : this.waitUntil(base, s.siteId, deadline, options)))
+    if (statuses.length === 0) {
+      return [];
+    }
+    return this.pollAll(
+      base,
+      statuses.map((s) => s.siteId),
+      statuses,
+      options
     );
   }
 
-  private async waitUntil(
+  /**
+   * The wait loop under {@link waitForDeploy} and {@link waitForDeploys}: rounds over the sites not yet ended, one
+   * read at a time, with one shared deadline. `seed` holds each site's status so far (null for none).
+   * @lastreviewed null
+   */
+  private async pollAll(
     origin: string,
-    siteId: string,
-    deadline: number,
+    siteIds: readonly string[],
+    seed: readonly (GitSiteDeployStatus | null)[],
     options: GitSiteWaitOptions
-  ): Promise<GitSiteDeployStatus> {
+  ): Promise<GitSiteDeployStatus[]> {
+    const deadline = GitSiteService.deadlineOf(options.timeoutMs);
     const interval =
       options.pollIntervalMs !== undefined && Number.isFinite(options.pollIntervalMs) && options.pollIntervalMs >= 0
         ? options.pollIntervalMs
         : GitSiteService.DEFAULT_POLL_INTERVAL_MS;
     const signal = options.signal;
-    let last: GitSiteDeployStatus | null = null;
-    let failedReads = 0;
-    let reads = 0;
-    for (;;) {
+    const latest = [...seed];
+    const failedReads = siteIds.map(() => 0);
+    let anyRead = false;
+    for (let round = 0; ; round++) {
       signal?.throwIfAborted();
-      const remaining = deadline - Date.now();
-      if (reads > 0 && remaining > 0) {
-        // Clamped so the last sleep ends at the deadline and is followed by one final read rather than overshooting
+      if (round > 0) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          break;
+        }
+        // Clamped so the last sleep ends at the deadline and is followed by one final round rather than overshooting
         // by a whole interval, and to the longest delay a timer takes (a longer one fires at once).
         await GitSiteService.sleep(Math.min(interval, remaining, GitSiteService.MAX_TIMER_MS), signal);
       }
-      let current: GitSiteDeployStatus;
-      reads++;
-      try {
-        current = await this.fetchStatus(origin, siteId);
-        failedReads = 0;
-      } catch (e) {
-        if (!GitSiteService.isTransportFailure(e) || ++failedReads > GitSiteService.MAX_FAILED_READS) {
-          throw e;
+      let lastFailure: unknown = null;
+      for (let i = 0; i < siteIds.length; i++) {
+        const before = latest[i];
+        if (before !== null && isGitSiteDeployEnded(before)) {
+          continue;
         }
-        this.ctx.logger.warn(
-          `Reading the deploy of site ${siteId} failed (${failedReads} in a row), reading again: ${GitSiteService.firstLine(e)}`
-        );
-        if (Date.now() >= deadline) {
-          if (last !== null) {
-            return last;
+        // Each read is bounded by the caller's signal and by what is left of the budget. The first read of the whole
+        // wait gets a floor so that a budget of 0 still reads once.
+        const limit = anyRead
+          ? deadline - Date.now()
+          : Math.max(deadline - Date.now(), GitSiteService.FIRST_READ_FLOOR_MS);
+        if (limit <= 0) {
+          return GitSiteService.finish(latest, lastFailure);
+        }
+        const readSignal = AbortSignal.any([
+          AbortSignal.timeout(Math.min(limit, GitSiteService.MAX_TIMER_MS)),
+          ...(signal ? [signal] : []),
+        ]);
+        let current: GitSiteDeployStatus;
+        try {
+          current = await GitSiteService.raceAbort(this.fetchStatus(origin, siteIds[i], readSignal), readSignal);
+        } catch (e) {
+          // The caller's abort wins over everything, and a read that outlived the budget ends the wait.
+          signal?.throwIfAborted();
+          if (readSignal.aborted) {
+            return GitSiteService.finish(latest, new Err.RequestTimeoutError());
           }
-          throw e;
+          if (!GitSiteService.isTransportFailure(e) || ++failedReads[i] > GitSiteService.MAX_FAILED_READS) {
+            throw e;
+          }
+          this.ctx.logger.warn(
+            `Reading the deploy of site ${GitSiteService.shown(siteIds[i])} failed (${failedReads[i]} in a row), reading again: ${GitSiteService.firstLine(e)}`
+          );
+          lastFailure = e;
+          continue;
         }
-        continue;
+        // A read that came back after an abort is not an answer to anyone.
+        signal?.throwIfAborted();
+        anyRead = true;
+        failedReads[i] = 0;
+        if (before === null || current.state !== before.state) {
+          this.ctx.logger.info(`GitSite ${GitSiteService.shown(siteIds[i])}: ${current.state}`);
+        }
+        latest[i] = current;
       }
-      if (last === null || current.state !== last.state) {
-        this.ctx.logger.info(`GitSite ${siteId}: ${current.state}`);
+      if (latest.every((s) => s !== null && isGitSiteDeployEnded(s))) {
+        return latest as GitSiteDeployStatus[];
       }
-      last = current;
-      if (isGitSiteDeployEnded(current)) {
-        return current;
-      }
-      if (Date.now() >= deadline) {
-        return current;
+      if (deadline - Date.now() <= 0) {
+        break;
       }
     }
+    return GitSiteService.finish(latest, null);
+  }
+
+  /**
+   * The statuses a wait ends with when its time is up: every site's last one. A site never read has none, and then
+   * the wait has nothing to report and throws `failure` (or a timeout when there is none).
+   * @lastreviewed null
+   */
+  private static finish(latest: readonly (GitSiteDeployStatus | null)[], failure: unknown): GitSiteDeployStatus[] {
+    if (latest.some((s) => s === null)) {
+      throw failure ?? new Err.RequestTimeoutError();
+    }
+    return latest as GitSiteDeployStatus[];
+  }
+
+  /**
+   * Settle with `promise`, or reject with the signal's reason the moment it aborts, so a request that ignores its
+   * signal cannot hold the wait. The abandoned request's own outcome is swallowed.
+   * @lastreviewed null
+   */
+  private static raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = (): void => reject(signal.reason);
+      if (signal.aborted) {
+        promise.catch(() => {});
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+      promise.then(
+        (v) => {
+          signal.removeEventListener("abort", onAbort);
+          resolve(v);
+        },
+        (e) => {
+          signal.removeEventListener("abort", onAbort);
+          reject(e);
+        }
+      );
+    });
+  }
+
+  /** A site id as it may be shown in a log or an error: a pasted secret is masked. @lastreviewed null */
+  private static shown(siteId: string): string {
+    return redactTokenShapes(siteId);
   }
 
   /**
@@ -313,14 +397,16 @@ export class GitSiteService {
     return Date.now() + budget;
   }
 
-  private async fetchStatus(origin: string, siteId: string): Promise<GitSiteDeployStatus> {
+  private async fetchStatus(origin: string, siteId: string, signal?: AbortSignal): Promise<GitSiteDeployStatus> {
     return GitSiteService.requireResult(
       "gitSiteDeployStatus",
       (
         await this.gql<{ gitSiteDeployStatus: GitSiteDeployStatus }>(
           origin,
           `query Status { gitSiteDeployStatus(id: ${graphQlString(siteId)}) { ${STATUS_FIELDS} } }`,
-          {}
+          {},
+          undefined,
+          signal
         )
       ).gitSiteDeployStatus
     );
@@ -361,7 +447,8 @@ export class GitSiteService {
     origin: string,
     query: string,
     variables: Record<string, unknown>,
-    retries?: number
+    retries?: number,
+    signal?: AbortSignal
   ): Promise<T> {
     if (retries === 0) {
       // A request that must not be repeated cannot lean on csrfFetch's retry to recover a stale session. Fetching
@@ -376,10 +463,22 @@ export class GitSiteService {
           [Http.Headers.CONTENT_TYPE]: MimeTypes.APPLICATION_JSON,
         },
         body: JSON.stringify({ query, variables }),
+        ...(signal ? { signal } : {}),
       },
       retries
     );
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (e) {
+      // The connection dropped after the headers. Outside the session's own retrying, so a read (which may be
+      // repeated) reports it as the transport failure it is; a send-once mutation's outcome is unknown and the
+      // original error stands.
+      if (retries === 0) {
+        throw e;
+      }
+      throw new Err.RetryAttemptsExhaustedError(`the response body could not be read: ${GitSiteService.firstLine(e)}`);
+    }
     let parsed: unknown;
     let isJson = true;
     try {
@@ -394,7 +493,9 @@ export class GitSiteService {
         : undefined;
     if (envelope && Array.isArray(envelope.errors) && envelope.errors.length > 0) {
       const messages = envelope.errors.map((e) =>
-        typeof e?.message === "string" && e.message !== "" ? e.message : "The platform sent an error with no message"
+        typeof e?.message === "string" && e.message !== ""
+          ? redactTokenShapes(e.message)
+          : "The platform sent an error with no message"
       );
       const codes = envelope.errors
         .map((e) => e?.extensions?.code ?? e?.extensions?.classification)
@@ -486,4 +587,7 @@ export class GitSiteService {
 
   /** How many status reads in a row may fail in transport before the wait gives up. @lastreviewed null */
   private static readonly MAX_FAILED_READS = 5;
+
+  /** The least time the first read of a wait may take, so a budget of 0 still reads once. @lastreviewed null */
+  private static readonly FIRST_READ_FLOOR_MS = 10_000;
 }

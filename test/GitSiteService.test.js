@@ -435,6 +435,140 @@ test("waitForDeploys over an empty list answers an empty list without a request"
   assert.strictEqual(calls.length, 0);
 });
 
+// ── review fixes ─────────────────────────────────────────────────────
+
+/** Swap the service's csrfFetch for `handler(siteId, init)`, which answers a status read for that site. */
+function answeringPerSite(service, handler) {
+  const seen = { reads: [], inFlight: 0, maxInFlight: 0 };
+  service.ctx.sessionManager.csrfFetch = async (url, init) => {
+    const id = /id: "([^"]+)"/.exec(JSON.parse(init.body).query)[1];
+    seen.reads.push(id);
+    seen.inFlight++;
+    seen.maxInFlight = Math.max(seen.maxInFlight, seen.inFlight);
+    try {
+      await new Promise((r) => setTimeout(r, 5));
+      return await handler(id, init, seen);
+    } finally {
+      seen.inFlight--;
+    }
+  };
+  return seen;
+}
+const respond = (overrides) => new Response(JSON.stringify(statusAnswer(overrides)), { status: 200 });
+
+test("waitForDeploys never has two reads in flight: the sites are read one at a time", async () => {
+  const { service } = makeService([statusAnswer()]);
+  const counts = {};
+  const seen = answeringPerSite(service, (id) => {
+    counts[id] = (counts[id] ?? 0) + 1;
+    return respond({ siteId: id, state: counts[id] >= 2 ? "DEPLOYED" : "PENDING" });
+  });
+  const result = await service.waitForDeploys(
+    ORIGIN,
+    [st({ siteId: "1___1" }), st({ siteId: "1___2" }), st({ siteId: "1___3" })],
+    FAST
+  );
+  assert.deepStrictEqual(
+    result.map((s) => s.state),
+    ["DEPLOYED", "DEPLOYED", "DEPLOYED"]
+  );
+  assert.strictEqual(seen.maxInFlight, 1);
+});
+
+test("a pasted token in an id reaches neither a refusal's message nor a log line", async () => {
+  const token = "b6pt_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6";
+  const refused = makeService([
+    { errors: [{ message: `Literal ${token} is not a TopId`, extensions: { code: "BAD" } }] },
+  ]);
+  await assert.rejects(
+    refused.service.status(ORIGIN, token),
+    (e) => e instanceof Err.GitSiteOperationError && !e.message.includes(token) && !e.messages.join().includes(token)
+  );
+  const flaky = makeService([
+    statusAnswer(),
+    { __httpStatus: 502, __text: "bad gateway" },
+    statusAnswer({ state: "DEPLOYED" }),
+  ]);
+  await flaky.service.waitForDeploy(ORIGIN, token, FAST);
+  assert.ok(flaky.logs.length >= 2);
+  for (const line of flaky.logs) {
+    assert.ok(!line.includes(token), line);
+  }
+});
+
+test("the first refusal ends a batch wait: nothing is read afterwards", async () => {
+  const { service } = makeService([statusAnswer()]);
+  const seen = answeringPerSite(service, (id) =>
+    id === "1___2"
+      ? new Response(JSON.stringify({ errors: [{ message: "gone", extensions: { code: "NOT_FOUND" } }] }), {
+          status: 200,
+        })
+      : respond({ siteId: id })
+  );
+  await assert.rejects(
+    service.waitForDeploys(ORIGIN, [st({ siteId: "1___1" }), st({ siteId: "1___2" }), st({ siteId: "1___3" })], FAST),
+    (e) => e instanceof Err.GitSiteOperationError && e.codes.includes("NOT_FOUND")
+  );
+  const after = seen.reads.length;
+  await new Promise((r) => setTimeout(r, 60));
+  assert.strictEqual(seen.reads.length, after, "no read after the wait ended");
+  assert.deepStrictEqual(seen.reads, ["1___1", "1___2"]);
+});
+
+test("an abort during a read ends the wait with the signal's reason, even when that read then answers DEPLOYED", async () => {
+  const { service } = makeService([statusAnswer()]);
+  answeringPerSite(service, async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    return respond({ state: "DEPLOYED" });
+  });
+  const ac = new AbortController();
+  const pending = service.waitForDeploy(ORIGIN, SITE, { ...FAST, signal: ac.signal });
+  setTimeout(() => ac.abort(new Error("stop")), 20);
+  await assert.rejects(pending, /stop/);
+  const batch = service.waitForDeploys(ORIGIN, [st()], { ...FAST, signal: AbortSignal.abort(new Error("already")) });
+  await assert.rejects(batch, /already/);
+});
+
+test("the deadline ends a read that never answers: the wait returns the status it had", async () => {
+  const { service } = makeService([statusAnswer()]);
+  let n = 0;
+  answeringPerSite(service, () => {
+    n++;
+    return n === 1 ? respond() : new Promise(() => {});
+  });
+  // AbortSignal.timeout timers do not hold the event loop open; the real request's socket does, a fake has none.
+  const keepAlive = setInterval(() => {}, 1_000);
+  let result;
+  try {
+    result = await service.waitForDeploy(ORIGIN, SITE, { pollIntervalMs: 1, timeoutMs: 80 });
+  } finally {
+    clearInterval(keepAlive);
+  }
+  assert.strictEqual(result.state, "PENDING");
+});
+
+test("a response cut off mid-body is read again on a poll, and is not retried on a mutation", async () => {
+  const broken = () => {
+    const r = new Response("x", { status: 200 });
+    r.text = async () => {
+      throw new TypeError("terminated");
+    };
+    return r;
+  };
+  const poll = makeService([statusAnswer()]);
+  let n = 0;
+  const seen = answeringPerSite(poll.service, () => (++n === 1 ? broken() : respond({ state: "DEPLOYED" })));
+  const result = await poll.service.waitForDeploy(ORIGIN, SITE, FAST);
+  assert.strictEqual(result.state, "DEPLOYED");
+  assert.strictEqual(seen.reads.length, 2);
+  assert.ok(poll.logs.some((l) => l.startsWith("warn") && /body could not be read/.test(l)));
+
+  const send = makeService([statusAnswer()]);
+  const sent = answeringPerSite(send.service, () => broken());
+  await assert.rejects(send.service.deploy(ORIGIN, SITE), /terminated/);
+  assert.strictEqual(sent.reads.length, 1);
+});
+
 // ── Runner ───────────────────────────────────────────────────────────
 
 (async () => {
