@@ -27,6 +27,7 @@ import { UpdateService } from "./update/UpdateService";
 import { GatewayService } from "./gateway/GatewayService";
 import { SchemaService } from "./schema/SchemaService";
 import { ComponentService } from "./component/ComponentService";
+import { GitSiteService } from "./gitsite/GitSiteService";
 import type { GatewaySignInStore, GatewayTokenSource, GatewayTokenStore } from "./providers";
 import { Gateway } from "./constants/Gateway";
 import { SettingsKeys } from "./constants/SettingsKeys";
@@ -214,6 +215,13 @@ export class B6PCore {
   readonly component: ComponentService;
 
   /**
+   * GitSite deploys over the org's `/gql`: queue a deploy of one site or of every site fed by a BlueStep Git
+   * repository, read a site's deploy status, wait for it to end.
+   * @lastreviewed null
+   */
+  readonly gitSite: GitSiteService;
+
+  /**
    * b6p as git's credential helper: answer git for the gateway and the tenant hosts script pulls
    * reached, and set that up in (or take it out of) the user's global git config.
    * @lastreviewed null
@@ -291,6 +299,9 @@ export class B6PCore {
 
     // Components read no files and keep no store, so the shared half is the whole bundle.
     this.component = new ComponentService(platform);
+
+    // GitSites read no files and keep no store either.
+    this.gitSite = new GitSiteService(platform);
 
     // The gateway is a second origin that takes the same stored `b6pt_` token, but per request: it
     // reads it through a non-prompting accessor and never goes through `SessionManager`'s cookie
