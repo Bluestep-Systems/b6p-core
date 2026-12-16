@@ -656,7 +656,7 @@ export class GatewayMarketplace {
    * @throws {Err.GatewayInvalidRequestError} `400`
    * @throws {Err.GatewayTooLargeError} `413`
    * @throws {Err.GatewayScopeError} the token lacks `registry:push`
-   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a fleet super
+   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a true-super
    * @throws {Err.GatewayForgeUnavailableError} `502 forge-unavailable`
    * @throws {Err.GatewayUnexpectedResponseError} the answer is not the repo asked for
    * @throws {Err.GatewayError} a subclass for any other gateway failure
@@ -690,7 +690,7 @@ export class GatewayMarketplace {
    * @throws {Err.GatewayNotFoundError} `404`
    * @throws {Err.GatewayRewriteInProgressError} `409 rewrite-in-progress`: retry shortly
    * @throws {Err.GatewayScopeError} the token lacks `registry:push`
-   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a fleet super
+   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a true-super
    * @throws {Err.GatewayForgeUnavailableError} `502 forge-unavailable`
    * @throws {Err.GatewayError} a subclass for any other gateway failure
    * @lastreviewed null
@@ -725,7 +725,7 @@ export class GatewayMarketplace {
    * @throws {Err.GatewayRewriteInProgressError} `409 rewrite-in-progress`: retry shortly
    * @throws {Err.GatewayInvalidRequestError} `400`: the forge does not accept the new name
    * @throws {Err.GatewayScopeError} the token lacks `registry:push`
-   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a fleet super
+   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a true-super
    * @throws {Err.GatewayForgeUnavailableError} `502 forge-unavailable`
    * @throws {Err.GatewayUnexpectedResponseError} the answer is not the repo at the new name
    * @throws {Err.GatewayError} a subclass for any other gateway failure
@@ -743,7 +743,7 @@ export class GatewayMarketplace {
   }
 
   /**
-   * Delete a marketplace repo (`DELETE /api/v1/registry/repos/{name}`, scope `registry:push`, a fleet super):
+   * Delete a marketplace repo (`DELETE /api/v1/registry/repos/{name}`, scope `registry:push`, a true-super):
    * the gateway renames it to its tombstone and archives it. Nothing is destroyed (history, tags and npm packages
    * stay), the name is free for `create` again, and a git client on the old URL gets `404`. A purge of the
    * tombstone is what destroys it.
@@ -753,7 +753,7 @@ export class GatewayMarketplace {
    * @throws {Err.GatewayRepoExistsError} `409 repo-exists`: a repo already holds the tombstone's name
    * @throws {Err.GatewayRewriteInProgressError} `409 rewrite-in-progress`: retry shortly
    * @throws {Err.GatewayScopeError} the token lacks `registry:push`
-   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a fleet super
+   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a true-super
    * @throws {Err.GatewayForgeUnavailableError} `502 forge-unavailable`
    * @throws {Err.GatewayUnexpectedResponseError} the answer names no tombstone of this repo
    * @throws {Err.GatewayError} a subclass for any other gateway failure
@@ -780,23 +780,23 @@ export class GatewayMarketplace {
 
   /**
    * The deleted marketplace repos still awaiting a purge (`GET /api/v1/registry/tombstones`, scope
-   * `registry:push`, a fleet super), sorted by tombstone name as the gateway sends them. An entry of the wrong
+   * `registry:push`, a true-super), sorted by tombstone name as the gateway sends them. An entry of the wrong
    * shape is left out. There is no restore.
    * @throws {Err.GatewayUnexpectedResponseError} the body is not a tombstone list at all
    * @throws {Err.GatewayScopeError} the token lacks `registry:push`
-   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a fleet super
+   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a true-super
    * @throws {Err.GatewayError} a subclass for any other gateway failure
    * @lastreviewed null
    */
   /**
    * The rollouts of a marketplace repo's pushes, the newest push first (`GET /api/v1/registry/repos/{name}/rollouts`,
-   * scope `registry:push`, a fleet super). A rollout is what the gateway does after a push to a marketplace repo: it
+   * scope `registry:push`, a true-super). A rollout is what the gateway does after a push to a marketplace repo: it
    * tests the push against every organization that runs the package, moves the repo, and applies it to each one as
    * the pusher. The gateway keeps a rollout's record for a limited time.
    *
    * @throws {Err.GatewayInvalidArgumentError} `name` is not a marketplace repo name; nothing was sent
    * @throws {Err.GatewayNotFoundError} `404 not-found`: no such repo
-   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: not a fleet super
+   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: not a true-super
    * @throws {Err.GatewayScopeError} `403 scope-missing`: the token lacks `registry:push`
    * @throws {Err.GatewayUnexpectedResponseError} an answer of the wrong shape
    * @lastreviewed null
@@ -835,7 +835,7 @@ export class GatewayMarketplace {
   }
 
   /**
-   * Applies a `BEHIND` rollout's organizations again (`POST .../rollouts/{id}/retry`, a fleet super holding
+   * Applies a `BEHIND` rollout's organizations again (`POST .../rollouts/{id}/retry`, a true-super holding
    * `registry:push`): each organization left behind is applied as the original pusher; the gateway records who
    * retried. The answer is the rollout as it now stands, normally `APPLYING`: poll it with {@link waitForRollout}.
    *
@@ -923,7 +923,7 @@ export class GatewayMarketplace {
   /**
    * Purge a tombstone for good (`DELETE /api/v1/registry/tombstones/{tombstone}`): the gateway deletes the
    * archived repo from the forge, history and tags with it. There is no undo and no waiting period, and the purge
-   * is audited. npm packages are unaffected. The caller must be a fleet super holding `registry:push` AND the
+   * is audited. npm packages are unaffected. The caller must be a true-super holding `registry:push` AND the
    * history-manager grant.
    *
    * `tombstone` is the name {@link delete} returned or {@link tombstones} lists (`_deleted-<id>-<name>`), not a
@@ -933,7 +933,7 @@ export class GatewayMarketplace {
    * @throws {Err.GatewayNotArchivedError} `409 not-archived`: the tombstone is not archived
    * @throws {Err.GatewayRewriteInProgressError} `409 rewrite-in-progress`: retry shortly
    * @throws {Err.GatewayScopeError} the token lacks `registry:push`
-   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a fleet super or lacks the
+   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a true-super or lacks the
    *   history-manager grant (the message says both are needed)
    * @throws {Err.GatewayForgeUnavailableError} `502 forge-unavailable`
    * @throws {Err.GatewayError} a subclass for any other gateway failure
@@ -951,7 +951,7 @@ export class GatewayMarketplace {
     } catch (error) {
       if (error instanceof Err.GatewayNotPermittedError && error.code === "not-permitted") {
         throw new Err.GatewayNotPermittedError(
-          `${error.message} A purge needs a fleet super holding registry:push and the history-manager grant.`,
+          `${error.message} A purge needs a true-super holding registry:push and the history-manager grant.`,
           error.code,
           error.reason,
           error.presentingExpiresAt,
@@ -1066,7 +1066,7 @@ export class GatewayMarketplace {
   }
 
   /**
-   * Create a marketplace repo (`POST /api/v1/registry/repos`, scope `registry:push`, a fleet super): the gateway
+   * Create a marketplace repo (`POST /api/v1/registry/repos`, scope `registry:push`, a true-super): the gateway
    * makes it private and empty with default branch `main`, sets the metadata given and protects `main`.
    * An existing empty repo of the same name (left by an earlier attempt) is adopted rather than refused.
    * Only the members given are sent. The request is checked as the gateway checks it, so a bad one fails here
@@ -1080,7 +1080,7 @@ export class GatewayMarketplace {
    * @throws {Err.GatewayInvalidRequestError} `400`, the gateway refused the request
    * @throws {Err.GatewayTooLargeError} `413`
    * @throws {Err.GatewayScopeError} the token lacks `registry:push` (`scope`)
-   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a fleet super
+   * @throws {Err.GatewayNotPermittedError} `403 not-permitted`: the owner is not a true-super
    * @throws {Err.GatewayRepoExistsError} `409 repo-exists`: a repo of that name has history, is archived, or differs in case
    * @throws {Err.GatewayRewriteInProgressError} `409 rewrite-in-progress`: another change holds the repo; retry shortly
    * @throws {Err.GatewayForgeUnavailableError} `502 forge-unavailable`: an empty repo may be left; calling again adopts it

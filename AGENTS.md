@@ -158,8 +158,9 @@ are load-bearing rather than stylistic — each records something this repo undi
 - **Knowledge-base admin (`create`, `detail`/`read`, `update`) is core's, never a consumer's.** A consumer wires
   it and adds its own confirmation; it does not rebuild the requests. `update` is one `PATCH` with `If-Match`
   (the `etag` from `detail`/`read`). `GatewayKnowledgeBaseAccess` keeps an exact kind match (`public`, `private`,
-  and contract 6.26.0's internal `fleet-supers` and `supers`), treats an unknown kind as closed (never public, never
-  more open than `fleet-supers`), and never sends one back: setting access takes those four kinds only. Only `public`
+  and contract 6.26.0's internal `true-supers` and `supers`; the wire's old spelling `fleet-supers` reads as
+  `true-supers` and is never sent), treats an unknown kind as closed (never public, never more open than
+  `true-supers`), and never sends one back: setting access takes those four kinds only. Only `public`
   is ever public; nothing in core may treat an internal or unknown kind as readable signed out.
 - **`core.gitCredential` (`GitCredentialService`, `src/gitCredential/`) is git's credential helper, and answers
   only an allowlist.** `GitCredentialContext` extends `PlatformContext` with the same non-prompting token source as

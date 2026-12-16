@@ -576,7 +576,7 @@ await core.gateway.marketplace.pull("core", { cwd }); // <cwd>/core at the defau
 await core.gateway.marketplace.pull("core", { cwd, dir, ref: "v1.1.0" }); // a tag (detached head) or branch
 const { repo, created } = await core.gateway.marketplace.create({ name: "kb", description: "Knowledge base", topics: ["kb"] });
 
-// The rest of a repo's lifecycle (registry:push, a fleet super):
+// The rest of a repo's lifecycle (registry:push, a true-super):
 await core.gateway.marketplace.edit("kb", { website: "https://bluestep.net/kb" }); // only the members given change
 await core.gateway.marketplace.archive("kb"); // fetch still works; push, edit and rename are 409 repo-archived
 await core.gateway.marketplace.unarchive("kb");
@@ -585,7 +585,7 @@ const tombstone = await core.gateway.marketplace.delete("kb-core"); // "_deleted
 const deleted = await core.gateway.marketplace.tombstones(); // [{ tombstone, deletedName, id, archived }]
 await core.gateway.marketplace.purge(tombstone); // for good; also needs the history-manager grant
 
-// Package rollouts (registry:push, a fleet super): what the gateway does after a push to a marketplace repo.
+// Package rollouts (registry:push, a true-super): what the gateway does after a push to a marketplace repo.
 const rollouts = await core.gateway.marketplace.rollouts("pkg"); // newest push first: GatewayRollout[]
 const one = await core.gateway.marketplace.rollout("pkg", rollouts[0].id); // by its 32-hex-digit pending id
 const { rollout, timedOut } = await core.gateway.marketplace.waitForRollout("pkg", one.id, {
@@ -598,7 +598,7 @@ await core.gateway.marketplace.retryRollout("pkg", one.id); // a BEHIND rollout:
 A **rollout** is the gateway's handling of one push to a marketplace repo: it tests the push against every organization
 that runs the package, moves the repo, and applies the push to each organization as the pusher. `rollouts`,
 `rollout` and `retryRollout` call `GET .../repos/{name}/rollouts`, `GET .../rollouts/{id}` and
-`POST .../rollouts/{id}/retry`; each needs `registry:push` held by a fleet super (`GatewayNotPermittedError` otherwise).
+`POST .../rollouts/{id}/retry`; each needs `registry:push` held by a true-super (`GatewayNotPermittedError` otherwise).
 A `GatewayRollout` carries the `stage` (`CHECKING`, `TESTING`, `MOVING`, `APPLYING` while in progress; `APPLIED`, `BEHIND`,
 `REFUSED`, `STALE_BASE`, `EXPIRED`, `NEEDS_A_PERSON` once ended, see `isRolloutEnded`), the `counts` of organizations by status,
 each organization with its `status`, `code` and `reason`, and `retriedBy`. A stage or status the client does not know is a
@@ -607,7 +607,7 @@ each organization with its `status`, `code` and `reason`, and `retriedBy`. A sta
 in a row, and returns the last answer with `timedOut: true` when `timeoutMs` runs out. A `BEHIND` rollout is ended, so the wait
 returns it; `retryRollout` re-drives it and the wait can follow.
 
-`create` (`POST /api/v1/registry/repos`, scope `registry:push`, a fleet super) makes a private, empty repo with default
+`create` (`POST /api/v1/registry/repos`, scope `registry:push`, a true-super) makes a private, empty repo with default
 branch `main`, protected, with the metadata given (`description`, `website`, `topics`; only what is given is sent, and the
 request is checked as the gateway checks it, so a bad one is `GatewayInvalidArgumentError` with nothing sent; names the forge reserves, `.`, `..`, `-` and any ending `.git`, `.wiki`, `.rss` or `.atom`, are refused too). `created`
 is `true` for a new repo (`201`) and `false` when an existing empty repo of that name was adopted (`200`). The repo is
@@ -671,7 +671,7 @@ const pushed = await core.gateway.kb.push(pulled.dir); // { pushed, commit, ref 
 | Knowledge base | Read from | Token |
 | --- | --- | --- |
 | `docs` | `GET /support/docs/<page>.md` | none: not read, not sent |
-| `fleet-supers` or `supers` access (from the listing) | `GET /console/docs/<name>/<page>.md` | the stored token (`kb:read`) |
+| `true-supers` or `supers` access (from the listing) | `GET /console/docs/<name>/<page>.md` | the stored token (`kb:read`) |
 | any other (public, private, tenant) | no page route: the clone only (`no-route`) | — |
 
 ```typescript
@@ -712,15 +712,18 @@ const changed = await core.gateway.kb.update(kb.id, etag, { title: "Docs", acces
 - `create` (`POST`) sends only the fields given, so the gateway's defaults apply (title = name, live branch
   `main`, private). `detail(id)` (`GET /{id}`) returns `{ kb, etag }`; `update(id, etag, changes)` (`PATCH`)
   sends every given field in one request with `If-Match: etag`, and `access` only when given.
-- `access` is `{ kind: "public" } | { kind: "private" } | { kind: "fleet-supers" } | { kind: "supers" } |
-  { kind: "unknown", rawKind, raw }`, matched exactly (`"Public"`, `"Supers"` and `"fleet_supers"` are unknown).
-  `public`: anyone, signed out included; `private`: signed-in users; `fleet-supers`: fleet supers only (enabled
-  supers not restricted to a reseller); `supers`: fleet supers and reseller supers. The two internal kinds need
+- `access` is `{ kind: "public" } | { kind: "private" } | { kind: "true-supers" } | { kind: "supers" } |
+  { kind: "unknown", rawKind, raw }`, matched exactly (`"Public"`, `"Supers"` and `"true_supers"` are unknown).
+  `public`: anyone, signed out included; `private`: signed-in users; `true-supers`: true-supers only (enabled
+  supers not restricted to a reseller); `supers`: true-supers and reseller supers. The gateway answers
+  `true-supers` as `"fleet-supers"` (its spelling before the true-super rename) or `"true-supers"`; both read as
+  `true-supers`. Core sends `"true-supers"`, which a gateway reads from web-global 26.12.15.03 (web-shared 6.51.0);
+  `{ kind: "fleet-supers" }` is never accepted to set. The two internal kinds need
   web-global contract 6.26.0: do not set either on any knowledge base until every gateway enforces them (web-global
   CU-1k5g91btrrn deployed), since an older gateway refuses them (`GatewayAccessRefusedError`) or, worse, lets any
   signed-in user read a kind it does not know. A gateway that knows them on a web-global that does not refuses with
   `503 registry-unavailable` (`GatewayUnavailableError`), nothing changed. An `unknown` access (a kind newer than
-  this core) must never be treated as more open than `fleet-supers`, and never as public; it is never sent back: `create`/`update` refuse it, and any access with a key beyond `kind` (a permission object, say), with `GatewayInvalidArgumentError` before sending. `detail`, `update` and `read` also refuse an id or ref that contains a token prefix (taken for a pasted token) before any request or message. `access` is
+  this core) must never be treated as more open than `true-supers`, and never as public; it is never sent back: `create`/`update` refuse it, and any access with a key beyond `kind` (a permission object, say), with `GatewayInvalidArgumentError` before sending. `detail`, `update` and `read` also refuse an id or ref that contains a token prefix (taken for a pasted token) before any request or message. `access` is
   absent from a detail or listing entry when the gateway did not report one. Making a knowledge base public
   makes every commit reachable from its live branch, files since deleted included, readable by anyone.
 - Errors: `412` is `GatewayPreconditionFailedError` (changed since read; read again), `428`

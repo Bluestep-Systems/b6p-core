@@ -110,7 +110,12 @@ const tokenList = (token) =>
     ],
   });
 const LISTING = {
-  knowledgeBases: [kbEntry("fleet", "fleet-supers"), kbEntry("supers-kb", "supers"), kbEntry("releases-x", "public")],
+  knowledgeBases: [
+    kbEntry("fleet", "fleet-supers"),
+    kbEntry("true-kb", "true-supers"),
+    kbEntry("supers-kb", "supers"),
+    kbEntry("releases-x", "public"),
+  ],
 };
 
 /**
@@ -312,6 +317,7 @@ test("an internal knowledge base is read from /console/docs/<name>/<page>.md wit
     "GET /console/docs/fleet/Deployment/README.md": () =>
       text("deploy\n", { headers: { "X-Knowledge-Base-Commit": COMMIT } }),
     "GET /console/docs/supers-kb/a.md": () => text("a\n"),
+    "GET /console/docs/true-kb/b.md": () => text("b\n"),
   });
   const page = await gw.kb.readPage("fleet", "Deployment/");
   assert.strictEqual(page.ref, "global/fleet");
@@ -320,6 +326,8 @@ test("an internal knowledge base is read from /console/docs/<name>/<page>.md wit
   const pageRequest = gw.requests.find((r) => r.path.startsWith("/console/docs/"));
   assert.strictEqual(pageRequest.headers.Authorization, `Bearer ${TOKEN}`);
   assert.strictEqual((await gw.kb.readPage("supers-kb", "a.md")).text, "a\n");
+  // both spellings of true-supers ("fleet-supers" above, the old one) route the same way
+  assert.strictEqual((await gw.kb.readPage("true-kb", "b")).text, "b\n");
 });
 
 test("the folder redirect of an internal page carries the token only to the same origin", async () => {

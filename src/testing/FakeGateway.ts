@@ -6,7 +6,6 @@ import type {
   GatewayErrorBody,
   GatewayKnowledgeBase,
   GatewayKnowledgeBaseAccess,
-  GatewayKnowledgeBaseList,
   GatewayMarketplaceRepo,
   GatewayMarketplaceTombstone,
   GatewayMarketplaceRepoList,
@@ -14,6 +13,7 @@ import type {
   GatewayRolloutCounts,
   GatewayMintedTokenBody,
   GatewayTokenRecord,
+  JsonValue,
 } from "../types";
 
 /**
@@ -301,15 +301,15 @@ export interface FakeGatewayRoute {
  * the global knowledge-base admin routes (`POST /api/v1/knowledge-bases` and `PATCH /api/v1/knowledge-bases/{id}`
  * need `kb:manage`; `GET /api/v1/knowledge-bases/{id}` needs `kb:read`, as the content read does for a private KB),
  * with an `ETag` and a mandatory `If-Match`, `428`/`412`, a strict
- * `access` of `{"kind":"public"|"private"|"fleet-supers"|"supers"}`, `409 name-taken`; see {@link accessUnsupported}
- * and {@link internalAccessUnsupported}),
+ * `access` of `{"kind":"public"|"private"|"true-supers"|"fleet-supers"|"supers"}`, `409 name-taken`; see
+ * {@link accessUnsupported}, {@link internalAccessUnsupported} and {@link answersFleetSupers}),
  * `GET /api/v1/registry/repos` (scope `registry:read`) and `POST /api/v1/registry/repos` (scope `registry:push`:
  * `201`, `200` for an adopted empty repo, `409 repo-exists`, `400` for a bad name; see {@link emptyRepos}), the
  * repo lifecycle (`GET`, `PATCH` and `DELETE /api/v1/registry/repos/{name}`, `POST .../archive`, `.../unarchive`
  * and `.../rename`, `GET /api/v1/registry/tombstones`, `DELETE /api/v1/registry/tombstones/{tombstone}`: `404`,
  * `409 repo-archived`, `409 repo-exists`, `409 not-archived`, `403 not-permitted` for a purge without
  * {@link historyManager}; see {@link tombstones}), the package rollout routes (`GET /api/v1/registry/repos/{name}/rollouts`, `.../rollouts/{id}`
- * and `POST .../rollouts/{id}/retry`, scope `registry:push`: `403 not-permitted` unless {@link fleetSuper}, `404`,
+ * and `POST .../rollouts/{id}/retry`, scope `registry:push`: `403 not-permitted` unless {@link trueSuper}, `404`,
  * `409 rollout-not-behind`; see {@link rollouts}), the self-service token routes
  * (`GET`/`POST /api/v1/tokens`, `DELETE /api/v1/tokens/{id}`, `POST /api/v1/tokens/{id}/rotate`,
  * scope `tokens:self`, with `scope-escalation` and `alias-taken`; refreshable tokens, as web-global
@@ -363,12 +363,21 @@ export class FakeGateway {
 
   /**
    * When `true`, simulates a gateway that knows `public` and `private` but predates web-global contract 6.26.0's
-   * internal kinds: a create or change setting `fleet-supers` or `supers` is `400 invalid-request`, as such a
-   * gateway answers today. (A gateway that knows them on a web-global that does not answers
+   * internal kinds: a create or change setting `true-supers`, `fleet-supers` or `supers` is `400 invalid-request`,
+   * as such a gateway answers today. (A gateway that knows them on a web-global that does not answers
    * `503 registry-unavailable` instead.)
    * @lastreviewed null
    */
   internalAccessUnsupported = false;
+
+  /**
+   * When `true` (the default, as every gateway answers until web-global writes the new spelling), a knowledge base
+   * whose access is `true-supers` is answered as `{"kind":"fleet-supers"}` by the listing and the admin routes.
+   * When `false`, it is answered as `{"kind":"true-supers"}`. A create or change accepts either spelling, as
+   * web-shared 6.51.0 does.
+   * @lastreviewed null
+   */
+  answersFleetSupers = true;
 
   /**
    * When `false`, device sign-in is switched off (`gateway.device-login.enabled`): its routes answer 404 and the
@@ -443,11 +452,11 @@ export class FakeGateway {
    */
   rollouts: GatewayRollout[] = [];
   /**
-   * Whether the caller of the rollout routes is a fleet super. When `false` they answer `403 not-permitted`.
+   * Whether the caller of the rollout routes is a true-super. When `false` they answer `403 not-permitted`.
    * Defaults to `true`.
    * @lastreviewed null
    */
-  fleetSuper = true;
+  trueSuper = true;
   /**
    * Whether the caller of `DELETE /api/v1/registry/tombstones/{tombstone}` holds the history-manager grant. When
    * `false` the purge answers `403 not-permitted`, worded as the gateway words it. Defaults to `true`.
@@ -720,10 +729,10 @@ export class FakeGateway {
         }
         const scope = url.searchParams.get("scope");
         const tenant = url.searchParams.get("tenant");
-        const list: GatewayKnowledgeBaseList = {
-          knowledgeBases: this.knowledgeBases.filter(
-            (kb) => (!scope || kb.scope === scope) && (!tenant || kb.tenant === tenant)
-          ),
+        const list = {
+          knowledgeBases: this.knowledgeBases
+            .filter((kb) => (!scope || kb.scope === scope) && (!tenant || kb.tenant === tenant))
+            .map((kb) => (kb.access === undefined ? kb : { ...kb, access: this.wireAccess(kb.access) })),
         };
         sendJson(res, 200, list);
         return;
@@ -973,7 +982,7 @@ export class FakeGateway {
 
   private handleRollout(route: { name: string; id?: string; retry: boolean }, res: http.ServerResponse): void {
     const fail = (status: number, error: string, message: string): void => sendJson(res, status, { error, message });
-    if (!this.fleetSuper) {
+    if (!this.trueSuper) {
       fail(403, "not-permitted", "Marketplace rollouts are read by a super user");
       return;
     }
@@ -1168,6 +1177,23 @@ export class FakeGateway {
   }
 
   /**
+   * `access` as this gateway answers it: exactly `{kind: "true-supers"}` spelled `fleet-supers` while
+   * {@link answersFleetSupers} holds, anything else as stored (a test may store a raw value the gateway would never
+   * send).
+   * @lastreviewed null
+   */
+  private wireAccess(access: GatewayKnowledgeBaseAccess): JsonValue {
+    // A raw stored value may be null or not an object at all.
+    const stored: unknown = access;
+    const exact =
+      typeof stored === "object" &&
+      stored !== null &&
+      Object.keys(stored).length === 1 &&
+      (stored as { kind?: unknown }).kind === "true-supers";
+    return exact && this.answersFleetSupers ? { kind: "fleet-supers" } : access;
+  }
+
+  /**
    * The global knowledge-base admin routes, for a request already authorised for its scope (`kb:read` for `GET`, `kb:manage` otherwise). The knowledge
    * bases are the entries of {@link knowledgeBases}; a version starts at 1 and every change bumps it.
    * @lastreviewed null
@@ -1188,7 +1214,7 @@ export class FakeGateway {
       title: kb.title,
       liveBranch: kb.liveBranch,
       gitUrl: kb.gitUrl,
-      ...(this.accessUnsupported || kb.access === undefined ? {} : { access: kb.access }),
+      ...(this.accessUnsupported || kb.access === undefined ? {} : { access: this.wireAccess(kb.access) }),
     });
     const send = (status: number, kb: GatewayKnowledgeBase): void => {
       const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -1207,8 +1233,9 @@ export class FakeGateway {
     }
     const fields = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? parsed : undefined;
     const record = (fields ?? {}) as Record<string, unknown>;
-    // access is strict: exactly {"kind":"public"|"private"|"fleet-supers"|"supers"}, and refused outright by an
-    // older gateway (the internal kinds by one before contract 6.26.0).
+    // access is strict: exactly {"kind":"public"|"private"|"true-supers"|"fleet-supers"|"supers"} (the two
+    // spellings of one kind, as web-shared 6.51.0 reads them), and refused outright by an older gateway (the
+    // internal kinds by one before contract 6.26.0).
     const checkAccess = (): GatewayKnowledgeBaseAccess | undefined | null => {
       if (record.access === undefined) {
         return undefined;
@@ -1221,7 +1248,8 @@ export class FakeGateway {
         Object.keys(access).length !== 1 ||
         (access.kind !== "public" &&
           access.kind !== "private" &&
-          ((access.kind !== "fleet-supers" && access.kind !== "supers") || this.internalAccessUnsupported))
+          ((access.kind !== "true-supers" && access.kind !== "fleet-supers" && access.kind !== "supers") ||
+            this.internalAccessUnsupported))
       ) {
         invalid(
           this.internalAccessUnsupported
@@ -1230,7 +1258,7 @@ export class FakeGateway {
         );
         return null;
       }
-      return { kind: access.kind };
+      return { kind: access.kind === "fleet-supers" ? "true-supers" : access.kind };
     };
     const text = (field: string): string | undefined | null => {
       const value = record[field];

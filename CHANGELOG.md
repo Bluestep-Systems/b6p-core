@@ -7,6 +7,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** the knowledge-base access kind `fleet-supers` is now `true-supers` (ClickUp 1k5g91bvqp2, the
+  true-super rename). `GatewayKnowledgeBaseAccess`, `GatewayKnowledgeBaseAccessInput` and
+  `GatewayKnowledgeBaseAccessKind` name `{ kind: "true-supers" }` in its place. An answer of `{"kind":"fleet-supers"}`
+  (what every gateway sends today) or `{"kind":"true-supers"}` reads as `true-supers`; anything else is still
+  `unknown`. Setting it sends `{"kind":"true-supers"}`, which a gateway reads from web-global 26.12.15.03
+  (web-shared 6.51.0); an older one refuses it (`GatewayAccessRefusedError`). `{ kind: "fleet-supers" }` is no
+  longer accepted to set (`GatewayInvalidArgumentError`, nothing sent). `FakeGateway` accepts either spelling on a
+  create or change, and answers `fleet-supers` unless `answersFleetSupers` is set to `false`.
+- **Breaking (testing):** `FakeGateway.fleetSuper` is now `FakeGateway.trueSuper`. "Fleet super" is "true-super" in
+  every message and doc comment, including the purge refusal's hint.
+
 ## [1.13.0] - 2026-12-14
 
 ### Added
