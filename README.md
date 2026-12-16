@@ -131,6 +131,33 @@ and `core.gateway.tokens` for managing the caller's own access tokens; see [Gate
 credential helper, so plain `git fetch`, `pull` and `push` use the stored token; see
 [git's credential helper](#gits-credential-helper) below.
 
+`core.secrets` ([`SecretsService`](src/secrets/SecretsService.ts)) — tenant secrets over a tenant's
+`/api/v1/secrets`. Every method takes the tenant's URL first (only its origin is used: https, or http on loopback) and
+sends the stored platform token as `Authorization: Bearer` on that request, never the session cookie, so the tenant
+checks the token's `secrets:read` (reads) or `secrets:write` (changes) scope on every call, `mcp` tokens included. A
+secret is addressed as `{ project, name }`; `parseSecretRef("KEY")` is `default/KEY`, `parseSecretRef("payments/KEY")`
+names another project. Values pass through: nothing is cached or logged, and core never reads stdin.
+
+| Method                                                | Purpose                                                                                    |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `listProjects` / `createProject` / `removeProject`    | The projects the caller has a grant on (with its access); create; remove an empty one      |
+| `list` / `names`                                      | A project's secrets (metadata only: `set`, `valueReadable`, `allowedHosts`, last change)   |
+| `set`                                                 | Create or change a secret: `value` (string or UTF-8 bytes), `valueReadable`, `allowedHosts` |
+| `getValue`                                            | One secret's value (audited by the tenant)                                                 |
+| `remove`                                              | Remove a secret                                                                            |
+| `resolve`                                             | The values of a list of references (`NAME` or `PROJECT/NAME`), for `b6p secret run`        |
+| `listGrants` / `setGrant` / `removeGrant`             | A project's grants: `user`, `group` or `script`, at `read`, `write` or `admin`             |
+
+What it throws, all `Err.SecretsError` (each carries `status`, `code`, `project` and `secretName`, names redacted of
+token shapes): `SecretsNotEnabledError`, `SecretsNotFoundError`, `SecretsNotSetError` (a secret copied with an org but
+never set here), `SecretsForbiddenError`, `SecretsScopeMissingError` (`scope`), `SecretsKeyMissingError`,
+`SecretsInvalidError`, `SecretsConflictError`, `SecretsTooLargeError`, from the contract's codes;
+`SecretsAuthError` (`reason`: `token-missing` and `token-malformed` send nothing, `token-invalid` is a 401);
+`SecretsArgumentError` (refused before sending, never quoting the input); `SecretsConfigError` (an origin the token
+must not go to); `SecretsUnavailableError`; and `SecretsUnexpectedResponseError` (`redirect-refused`, never followed;
+`off-contract`; `unknown-refusal`, as a server that predates tenant secrets answers). `FakeSecretsTenant` is an
+in-process double of the contract for consumers' specs.
+
 `core` itself — cross-cutting state that is not specific to any one subsystem:
 
 | Method                                                               | Purpose                                                   |

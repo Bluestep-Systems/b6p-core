@@ -28,6 +28,7 @@ import { GatewayService } from "./gateway/GatewayService";
 import { SchemaService } from "./schema/SchemaService";
 import { ComponentService } from "./component/ComponentService";
 import { GitSiteService } from "./gitsite/GitSiteService";
+import { SecretsService } from "./secrets/SecretsService";
 import type { GatewaySignInStore, GatewayTokenSource, GatewayTokenStore } from "./providers";
 import { Gateway } from "./constants/Gateway";
 import { SettingsKeys } from "./constants/SettingsKeys";
@@ -222,6 +223,14 @@ export class B6PCore {
   readonly gitSite: GitSiteService;
 
   /**
+   * Tenant secrets over a tenant's `/api/v1/secrets`: projects, secrets and grants, with the stored platform token
+   * sent as the bearer on every request (never the session cookie), so the token's `secrets:read` /
+   * `secrets:write` scopes are checked on each call.
+   * @lastreviewed null
+   */
+  readonly secrets: SecretsService;
+
+  /**
    * b6p as git's credential helper: answer git for the gateway and the tenant hosts script pulls
    * reached, and set that up in (or take it out of) the user's global git config.
    * @lastreviewed null
@@ -325,6 +334,15 @@ export class B6PCore {
         persistence instanceof SharedFilePersistence
           ? (secret: string) => writeRecoveryFile(persistence.directory, secret)
           : undefined,
+      fetchFn: bluestepFetch,
+    });
+
+    // Tenant secrets take the same stored token as the bearer on every request, read without prompting as the
+    // gateway reads it: never through `SessionManager` (its cookie carries no scopes) or `auth.authHeaderValue()`.
+    // The tenant origin is the caller's, per call, and checked by the client before the token is sent.
+    this.secrets = new SecretsService({
+      ...platform,
+      secretsToken: gatewayTokenFrom(this.auth),
       fetchFn: bluestepFetch,
     });
 

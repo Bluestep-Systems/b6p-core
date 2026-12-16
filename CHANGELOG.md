@@ -7,6 +7,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Tenant secrets (ClickUp 1k5g91bw19a): `core.secrets` (`SecretsService`) over a tenant's `/api/v1/secrets`: projects
+  (`listProjects`, `createProject`, `removeProject`), secrets (`list`, `names`, `set`, `getValue`, `remove`), grants
+  (`listGrants`, `setGrant`, `removeGrant`) and `resolve` (a list of `NAME` / `PROJECT/NAME` references to values, a
+  bare name meaning the `default` project). The stored platform token is sent as the bearer on every secrets request,
+  never the session cookie, only to the tenant origin named and never through a redirect, so the tenant checks the
+  token's new `secrets:read` / `secrets:write` scopes on each call. Values are never cached, logged or quoted. New
+  errors under `Err.SecretsError`; `parseSecretRef`, `parseTenantOrigin`, `isSecretName`, `secretsErrorFor`,
+  `SecretsScopes`, `DEFAULT_SECRET_PROJECT` and the `Secret*` types; `FakeSecretsTenant` for specs. Needs a web
+  release that serves `/api/v1/secrets`.
+- `Gateway.Scopes.SECRETS_READ` and `SECRETS_WRITE`, also in `Gateway.Scopes.KNOWN`, so a device sign-in whose
+  approval includes them is on contract.
+
 ## [1.14.0] - 2026-12-16
 
 ### Changed
