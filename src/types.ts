@@ -897,43 +897,46 @@ export interface GatewayKnowledgeBase {
  * A knowledge base's access, as the gateway reports it. Who may read it:
  * - `{ kind: "public" }`: anyone, with no sign-in.
  * - `{ kind: "private" }`: any signed-in user the gateway admits to global knowledge bases.
- * - `{ kind: "fleet-supers" }` (web-global contract 6.26.0): fleet supers only, that is supers who are enabled and
- *   not restricted to a reseller.
- * - `{ kind: "supers" }` (web-global contract 6.26.0): fleet supers and reseller supers (enabled supers, restricted
+ * - `{ kind: "true-supers" }` (web-global contract 6.26.0): true-supers only, that is supers who are enabled and
+ *   not restricted to a reseller. The wire spells it `"true-supers"` or, as every gateway answered before the
+ *   true-super rename, `"fleet-supers"`; both read as `true-supers`.
+ * - `{ kind: "supers" }` (web-global contract 6.26.0): true-supers and reseller supers (enabled supers, restricted
  *   to a reseller or not).
  * - `unknown`: a kind this version of core does not know.
  *
- * The kind is matched exactly (`"public"`, `"private"`, `"fleet-supers"`, `"supers"`, lower case, and no member
- * but `kind`); anything else, including `"Public"`, `"Supers"` or `"fleet_supers"`, is `unknown`, which must never
- * be treated as more open than the most closed kind: never public, and not readable by anyone in particular.
- * Only `public` is readable signed out; `fleet-supers` and `supers` are internal and never public. `rawKind` is the
- * kind as sent (`null` when it was not a string) and `raw` the whole value. A kind that carries a permission
- * object may follow, which is why this is a union and not a boolean.
+ * The kind is matched exactly (`"public"`, `"private"`, `"true-supers"`, `"fleet-supers"`, `"supers"`, lower case,
+ * and no member but `kind`); anything else, including `"Public"`, `"Supers"`, `"true_supers"` or `"fleet_supers"`,
+ * is `unknown`, which must never be treated as more open than the most closed kind: never public, and not readable
+ * by anyone in particular. Only `public` is readable signed out; `true-supers` and `supers` are internal and never
+ * public. `rawKind` is the kind as sent (`null` when it was not a string) and `raw` the whole value. A kind that
+ * carries a permission object may follow, which is why this is a union and not a boolean.
  * @lastreviewed null
  */
 export type GatewayKnowledgeBaseAccess =
   | { kind: "public" }
   | { kind: "private" }
-  | { kind: "fleet-supers" }
+  | { kind: "true-supers" }
   | { kind: "supers" }
   | { kind: "unknown"; rawKind: string | null; raw: JsonValue };
 
 /**
- * An access a caller may set: `public`, `private`, `fleet-supers` or `supers` (see
- * {@link GatewayKnowledgeBaseAccess} for who may read each). An `unknown` access read from the gateway is never
- * accepted here, so it can never be sent back.
+ * An access a caller may set: `public`, `private`, `true-supers` or `supers` (see
+ * {@link GatewayKnowledgeBaseAccess} for who may read each), sent exactly as named. An `unknown` access read from
+ * the gateway is never accepted here, so it can never be sent back, and neither is the old spelling
+ * `fleet-supers`.
  *
- * Do not set `fleet-supers` or `supers` on any knowledge base until every gateway enforces them (web-global
- * CU-1k5g91btrrn deployed, contract 6.26.0). An older gateway refuses them, or worse, lets any signed-in user read
- * a kind it does not know.
+ * A gateway reads `true-supers` from web-shared 6.51.0 (web-global 26.12.15.03, the true-super rename); an older
+ * one refuses it with `400 invalid-request` (`GatewayAccessRefusedError`). Do not set `true-supers` or `supers` on
+ * a gateway that predates contract 6.26.0, which refuses them or, worse, lets any signed-in user read a kind it
+ * does not know.
  * @lastreviewed null
  */
 export type GatewayKnowledgeBaseAccessInput =
-  { kind: "public" } | { kind: "private" } | { kind: "fleet-supers" } | { kind: "supers" };
+  { kind: "public" } | { kind: "private" } | { kind: "true-supers" } | { kind: "supers" };
 
 /**
- * The kinds of {@link GatewayKnowledgeBaseAccessInput}: every access kind this version of core knows, exactly as
- * sent on the wire.
+ * The kinds of {@link GatewayKnowledgeBaseAccessInput}: every access kind this version of core knows, as it reads
+ * them and as it sends them.
  * @lastreviewed null
  */
 export type GatewayKnowledgeBaseAccessKind = GatewayKnowledgeBaseAccessInput["kind"];
@@ -1290,7 +1293,7 @@ export interface GatewayRollout {
   code: GatewayRolloutCode | null;
   reason: string | null;
   /**
-   * Who last retried it (a fleet super), and when; `null` when it was never retried.
+   * Who last retried it (a true-super), and when; `null` when it was never retried.
    * @lastreviewed null
    */
   retriedBy: (GatewayRolloutActor & { at: string }) | null;

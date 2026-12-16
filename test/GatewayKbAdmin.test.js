@@ -398,9 +398,9 @@ test("a token-shaped id or ref is refused before any path, request, log line or 
   });
 });
 
-const INTERNAL_KINDS = ["fleet-supers", "supers"];
+const INTERNAL_KINDS = ["true-supers", "supers"];
 
-test("the internal kinds fleet-supers and supers are accepted on create, sent exactly, and read back as themselves", async () => {
+test("the internal kinds true-supers and supers are accepted on create, sent exactly, and read back as themselves", async () => {
   await withAdmin(async ({ fake, kb }) => {
     for (const kind of INTERNAL_KINDS) {
       const made = await kb.create({ name: `internal-${kind}`, access: { kind } });
@@ -416,6 +416,38 @@ test("the internal kinds fleet-supers and supers are accepted on create, sent ex
       listed.map((k) => [k.name, k.access]),
       INTERNAL_KINDS.map((kind) => [`internal-${kind}`, { kind }])
     );
+  });
+});
+
+test("true-supers reads the same in either spelling: fleet-supers (what gateways answer today) and true-supers", async () => {
+  for (const answersFleetSupers of [true, false]) {
+    await withAdmin(async ({ fake, kb }) => {
+      fake.answersFleetSupers = answersFleetSupers;
+      const made = await kb.create({ name: "internal", access: { kind: "true-supers" } });
+      assert.deepStrictEqual(JSON.parse(sent(fake, "POST").at(-1).body).access, { kind: "true-supers" });
+      assert.deepStrictEqual(made.access, { kind: "true-supers" });
+      assert.deepStrictEqual((await kb.detail(made.id)).kb.access, { kind: "true-supers" });
+      assert.deepStrictEqual((await kb.list({ scope: "global" }))[0].access, { kind: "true-supers" });
+    });
+  }
+  await withAdmin(async ({ fake, kb }) => {
+    const made = await kb.create({ name: "docs" });
+    const row = fake.knowledgeBases.find((k) => k.id === made.id);
+    for (const kind of ["fleet-supers", "true-supers"]) {
+      row.access = { kind };
+      assert.deepStrictEqual((await kb.detail(made.id)).kb.access, { kind: "true-supers" });
+      assert.deepStrictEqual((await kb.list({ scope: "global" }))[0].access, { kind: "true-supers" });
+    }
+  });
+});
+
+test("an access read as fleet-supers is written back as true-supers", async () => {
+  await withAdmin(async ({ fake, kb }) => {
+    const made = await kb.create({ name: "docs", access: { kind: "true-supers" } });
+    const v = await kb.detail(made.id);
+    assert.deepStrictEqual(v.kb.access, { kind: "true-supers" });
+    await kb.update(made.id, v.etag, { title: "Docs", access: v.kb.access });
+    assert.deepStrictEqual(JSON.parse(sent(fake, "PATCH").at(-1).body).access, { kind: "true-supers" });
   });
 });
 
@@ -460,11 +492,17 @@ test("near-misses of the internal kinds read as unknown, never as public or as a
       [{ kind: "reseller-supers" }, "reseller-supers"],
       [{ kind: "supers", permissions: [] }, "supers"],
       [{ kind: "fleet-supers", extra: 1 }, "fleet-supers"],
+      [{ kind: "true_supers" }, "true_supers"],
+      [{ kind: "True-Supers" }, "True-Supers"],
+      [{ kind: "true-super" }, "true-super"],
+      [{ kind: "truesupers" }, "truesupers"],
+      [{ kind: "true-supers", extra: 1 }, "true-supers"],
       [{}, null],
       [{ kind: null }, null],
       [{ kind: ["supers"] }, null],
       ["supers", null],
       ["fleet-supers", null],
+      ["true-supers", null],
       [null, null],
     ]) {
       row.access = raw;
@@ -489,10 +527,15 @@ test("write side refuses near-misses of the internal kinds before anything is se
       { kind: "supers " },
       { kind: "supers", permissions: [] },
       { kind: "fleet-supers", extra: 1 },
+      { kind: "true_supers" },
+      { kind: "True-Supers" },
+      { kind: "true-supers", extra: 1 },
+      // the old spelling is read, never sent
+      { kind: "fleet-supers" },
       { kind: "unknown", rawKind: "supers", raw: { kind: "supers" } },
     ]) {
       const e1 = await rejectsWith(kb.create({ name: "x", access }), Err.GatewayInvalidArgumentError);
-      assert.ok(e1.message.includes("fleet-supers") && e1.message.includes("supers"), e1.message);
+      assert.ok(e1.message.includes("true-supers") && !e1.message.includes("fleet-supers"), e1.message);
       await rejectsWith(kb.update(made.id, '"1"', { access }), Err.GatewayInvalidArgumentError);
     }
     assert.strictEqual(fake.requests.length, before);

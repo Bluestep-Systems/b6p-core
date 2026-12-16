@@ -485,16 +485,23 @@ function knowledgeBaseFrom(entry: unknown, index: number): GatewayKnowledgeBase 
 }
 
 /**
- * Every access kind this version of core knows, exactly as the wire spells it. Only `public` is readable signed
- * out; `fleet-supers` (fleet supers only) and `supers` (fleet and reseller supers) are internal.
+ * Every access kind this version of core knows, exactly as it sends them. Only `public` is readable signed out;
+ * `true-supers` (true-supers only) and `supers` (true-supers and reseller supers) are internal.
  * @lastreviewed null
  */
 const KNOWN_ACCESS_KINDS: ReadonlySet<string> = new Set<GatewayKnowledgeBaseAccessKind>([
   "public",
   "private",
-  "fleet-supers",
+  "true-supers",
   "supers",
 ]);
+
+/**
+ * `true-supers` as every gateway answered it before the true-super rename (web-shared 6.51.0 reads both and still
+ * writes this one). Read as `true-supers`, never sent.
+ * @lastreviewed null
+ */
+const LEGACY_TRUE_SUPERS_KIND = "fleet-supers";
 
 /**
  * The `kind` of `value` when it is a plain object (not an array) whose one and only own key (symbols included) is
@@ -519,15 +526,19 @@ function isKnownAccessKind(kind: unknown): kind is GatewayKnowledgeBaseAccessKin
 
 /**
  * Read an `access` value from the gateway. Exact match: only the strings `"public"`, `"private"`,
- * `"fleet-supers"` and `"supers"` name those kinds, each only as an object with no member but `kind`; anything
- * else (another kind, another case or spelling such as `"Supers"` or `"fleet_supers"`, no kind, not an object) is
- * `unknown`, which callers treat as never public and as closed as the most closed kind. Never throws, so a newer
- * gateway's kind cannot break a listing.
+ * `"true-supers"`, `"fleet-supers"` (its old spelling, read as `true-supers`) and `"supers"` name those kinds, each
+ * only as an object with no member but `kind`; anything else (another kind, another case or spelling such as
+ * `"Supers"`, `"true_supers"` or `"fleet_supers"`, no kind, not an object) is `unknown`, which callers treat as
+ * never public and as closed as the most closed kind. Never throws, so a newer gateway's kind cannot break a
+ * listing.
  * @lastreviewed null
  */
 function accessFrom(value: unknown): GatewayKnowledgeBaseAccess {
   // A member that carries more than its kind is a newer shape than this version knows: fail closed.
   const kind = onlyOwnKind(value);
+  if (kind === LEGACY_TRUE_SUPERS_KIND) {
+    return { kind: "true-supers" };
+  }
   return isKnownAccessKind(kind) ? { kind } : unknownAccess(value);
 }
 
@@ -566,8 +577,9 @@ function detailFrom(body: unknown, what: string, status: number): GatewayKnowled
 }
 
 /**
- * The access a caller may send: exactly `public`, `private`, `fleet-supers` or `supers`. An `unknown` one read from
- * the gateway, or anything else, is refused before anything is sent, so it can never be written back.
+ * The access a caller may send: exactly `public`, `private`, `true-supers` or `supers`. An `unknown` one read from
+ * the gateway, the old spelling `fleet-supers`, or anything else, is refused before anything is sent, so it can
+ * never be written back.
  * @lastreviewed null
  */
 function accessBody(access: GatewayKnowledgeBaseAccessInput): { kind: GatewayKnowledgeBaseAccessKind } {
@@ -576,7 +588,7 @@ function accessBody(access: GatewayKnowledgeBaseAccessInput): { kind: GatewayKno
   const kind = onlyOwnKind(access);
   if (!isKnownAccessKind(kind)) {
     throw new Err.GatewayInvalidArgumentError(
-      'A knowledge base\'s access to set must be exactly {kind: "public"}, {kind: "private"}, {kind: "fleet-supers"} or {kind: "supers"}.'
+      'A knowledge base\'s access to set must be exactly {kind: "public"}, {kind: "private"}, {kind: "true-supers"} or {kind: "supers"}.'
     );
   }
   return { kind };
@@ -755,7 +767,7 @@ export class GatewayKb {
    * it cannot answer) from a clone the caller names.
    *
    * **Where.** Docs (`docs`): `GET /support/docs/<page>.md` with no token at all, signed out as the site is. An
-   * internal knowledge base (`fleet-supers` or `supers` access, found in the listing): `GET
+   * internal knowledge base (`true-supers` or `supers` access, found in the listing): `GET
    * /console/docs/<name>/<page>.md` with the stored token. Any other knowledge base (another public one, a
    * private or tenant one): no page route, so the clone only (`no-route`).
    *
@@ -806,7 +818,7 @@ export class GatewayKb {
       } else {
         kb = await this.resolve(ref);
         const kind = kb.access?.kind;
-        if (kb.scope === "global" && (kind === "fleet-supers" || kind === "supers")) {
+        if (kb.scope === "global" && (kind === "true-supers" || kind === "supers")) {
           base = `${Gateway.Paths.INTERNAL_PAGES}/${encodeURIComponent(kb.name)}`;
           auth = true;
         }
@@ -928,7 +940,7 @@ export class GatewayKb {
    * consumer should confirm it first (every commit reachable from the live branch, files since deleted
    * included, becomes readable by anyone).
    *
-   * @throws {Err.GatewayInvalidArgumentError} a field is empty, or `access` is not `public`, `private`, `fleet-supers` or `supers`; nothing sent
+   * @throws {Err.GatewayInvalidArgumentError} a field is empty, or `access` is not `public`, `private`, `true-supers` or `supers`; nothing sent
    * @throws {Err.GatewayScopeError} the token lacks `kb:manage` (`scope`)
    * @throws {Err.GatewayAccessRefusedError} `400` on a request that named `access`
    * @throws {Err.GatewayConflictError} `409` (`code` `name-taken`)
@@ -1020,7 +1032,7 @@ export class GatewayKb {
    *
    * @param etag the `etag` of the {@link detail} or {@link read} this change is decided from
    * @throws {Err.GatewayInvalidArgumentError} nothing to change, a field is empty, `access` is not `public`,
-   *   `private`, `fleet-supers` or `supers`, or `etag` is empty; nothing sent
+   *   `private`, `true-supers` or `supers`, or `etag` is empty; nothing sent
    * @throws {Err.GatewayPreconditionFailedError} `412`: it changed since `etag`; read it again
    * @throws {Err.GatewayPreconditionRequiredError} `428`: the gateway did not get an `If-Match`
    * @throws {Err.GatewayScopeError} the token lacks `kb:manage` (`scope`)

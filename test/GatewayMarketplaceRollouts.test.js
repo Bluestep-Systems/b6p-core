@@ -157,9 +157,9 @@ test("a record the gateway holds none of is GatewayNotFoundError; a bad name or 
   });
 });
 
-test("a caller who is not a fleet super is GatewayNotPermittedError; a read-only token lacks the scope", async () => {
+test("a caller who is not a true-super is GatewayNotPermittedError; a read-only token lacks the scope", async () => {
   await withGateway(async (fake, market) => {
-    fake.fleetSuper = false;
+    fake.trueSuper = false;
     await rejectsWith(market.rollouts("pkg"), Err.GatewayNotPermittedError);
   });
   await withGateway(async (fake) => {
