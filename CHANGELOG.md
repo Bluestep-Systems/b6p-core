@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-12-16
+
 ### Changed
 
 - **Breaking:** the knowledge-base access kind `fleet-supers` is now `true-supers` (ClickUp 1k5g91bvqp2, the
