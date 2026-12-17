@@ -16,14 +16,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `404`; `GatewayUnexpectedResponseError` for a `200` off contract). `GitCredentialContext.siteHosts` (optional;
   `B6PCore` wires it) brings a `*.bluestep.net` row into `allowedHosts()` and `setupStatus()` (source
   `site-domain`, only when the gateway is under `bluestep.net`), and `setupGit()` writes its reset-then-b6p pair, so
-  git asks b6p about every BlueStep site; hosts the pair covers get no pair of their own. `get` answers such a host
+  git asks b6p about every BlueStep site; hosts the pair covers get no pair of their own. Because that reset would cut
+  off a helper that answers the sites b6p does not (every site while the gateway cannot say), setup writes the row
+  only when no other helper in the system or global config answers BlueStep sites (an `includeIf` counts; b6p's own
+  older command does not; checked again under git's lock on the file written), or when the caller passes
+  `replaceSiteHelpers: true` (`GitCredentialSetupOptions`); otherwise it leaves the row, and the vouched sites under
+  it, alone and lists them in `GitCredentialSetupResult.heldBack` (`GitCredentialHeldBack`: the row and the helpers
+  git asks there now), for the consumer to ask about. `get` answers such a host
   (one label, no port) only after the gateway vouches, then records it (`GitCredentialHosts.record(url, "gateway")`,
   source `gateway-vouched`, with `vouchedFor`, a SHA-256 fingerprint of the gateway origin and the token, so the
   vouch holds only for that token on that gateway); a no or an unreachable gateway is an empty answer and records
   nothing. The token is read once: the gateway is asked about (`GatewaySiteHostCheck.check(host, token)`, presented
   through `sequenceAs`) exactly the token git is handed. For status, an entry naming one site under the row is
   `maybe` for it (`credentialContextMatch`), so a helper set for one site after b6p's pair leaves the row not
-  configured, and setup puts b6p's pair back after it.
+  configured, and setup puts b6p's pair back after it only with `replaceSiteHelpers`.
   `GitCredentialHosts.recorded()` lists hosts with their proof (`GitCredentialHostProof`); a record from before keeps
   reading as a script pull, which a vouch never downgrades. `GitCredential.SITE_DOMAIN`,
   `Gateway.Paths.GIT_CREDENTIAL_HOSTS`, and `FakeGateway.siteHosts` for specs.
@@ -33,8 +39,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - `GitCredentialHostSource` gains `site-domain` and `gateway-vouched`; a consumer switching over it exhaustively
-  needs the two cases. A `B6PCore`'s `setupGit()` now also writes the `*.bluestep.net` pair, and `removeGit()` takes
-  it out with b6p's other entries.
+  needs the two cases. A `B6PCore`'s `setupGit()` now also writes the `*.bluestep.net` pair when no other helper
+  answers BlueStep sites (or when asked to replace them), and `removeGit()` takes it out with b6p's other entries.
+  `GitCredentialSetupResult` gains `heldBack`.
 
 ## [1.14.0] - 2026-12-16
 
