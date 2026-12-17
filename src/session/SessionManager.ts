@@ -13,6 +13,17 @@ const SESSION_PERSISTENCE_KEY = "sessions";
  */
 const GQL_UNAUTHENTICATED = "UNAUTHENTICATED";
 
+// Whether a request body can be sent a second time: anything that is not read once (a stream, an async iterable).
+const canSendTwice = (body: RequestInit["body"]): boolean =>
+  body === undefined ||
+  body === null ||
+  typeof body === "string" ||
+  body instanceof URLSearchParams ||
+  body instanceof ArrayBuffer ||
+  ArrayBuffer.isView(body) ||
+  body instanceof Blob ||
+  body instanceof FormData;
+
 /**
  * Fetch-compatible function signature used for HTTP requests.
  */
@@ -96,9 +107,12 @@ export class SessionManager {
    * A GraphQL answer that says the request was anonymous (HTTP 200, `extensions.code` `UNAUTHENTICATED`) means the
    * stored session is no longer signed in on the server: the session is dropped and the request is sent once more
    * over a fresh sign-in. When that one is anonymous too, its answer is returned as it is, for the caller to report.
-   * This holds with `retries` 0 as well: the server refuses an anonymous request, it does not run it, so sending it
-   * again repeats nothing. An error from the second send is thrown as it is, and never starts a third. A body that
-   * can be read only once (a stream) is not sent again: its first answer is returned.
+   * This holds with `retries` 0 as well, because it is sent again only when nothing in it ran: every error is
+   * `UNAUTHENTICATED` (a field the server refused before running it, as web reclassifies an anonymous caller's
+   * refusal) and no top-level field answered (`data` null, or every field in it null). Any other answer, one where a
+   * field did run among them, is returned as it is. An error from the second send is thrown as it is, and never starts
+   * a third. Only a body that can be sent twice is (none, a string, `URLSearchParams`, an `ArrayBuffer` or view, a
+   * `Blob` or `FormData`); any other (a stream, an async iterable) gets its first answer.
    * @lastreviewed null
    */
   public async csrfFetch(
@@ -108,7 +122,7 @@ export class SessionManager {
   ): Promise<Response> {
     url = new URL(url);
     const response = await this.sendWithCsrf(url, options, retries);
-    if (options?.body instanceof ReadableStream || !(await this.saysNotSignedIn(url, response))) {
+    if (!canSendTwice(options?.body) || !(await this.saysNotSignedIn(url, response))) {
       return response;
     }
     await this.deleteSession(url.origin);
@@ -297,26 +311,32 @@ export class SessionManager {
       if (typeof body !== "object" || body === null || !("errors" in body) || !Array.isArray(body.errors)) {
         return false;
       }
-      let anonymous = false;
+      // A field that answered ran: sending the document again would run it twice.
+      const data: unknown = "data" in body ? body.data : null;
+      if (data !== null && data !== undefined) {
+        if (typeof data !== "object" || Object.values(data).some((field) => field !== null)) {
+          return false;
+        }
+      }
+      if (body.errors.length === 0) {
+        return false;
+      }
       for (const error of body.errors as unknown[]) {
         if (typeof error !== "object" || error === null || !("extensions" in error)) {
-          continue;
+          return false;
         }
         const extensions: unknown = error.extensions;
         if (
           typeof extensions !== "object" ||
           extensions === null ||
           !("code" in extensions) ||
-          extensions.code !== GQL_UNAUTHENTICATED
+          extensions.code !== GQL_UNAUTHENTICATED ||
+          "sessionRefusal" in extensions
         ) {
-          continue;
-        }
-        if ("sessionRefusal" in extensions) {
           return false;
         }
-        anonymous = true;
       }
-      return anonymous;
+      return true;
     } catch {
       return false;
     }

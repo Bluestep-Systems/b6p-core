@@ -72,7 +72,7 @@ function cookieOf(init) {
  * session, as Tomcat does; a sign-in (`/lookup/test` with the bearer) gets the next id in `signIns`, signed in or not
  * as that entry says.
  */
-function fakeSite({ signedIn, signIns }) {
+function fakeSite({ signedIn, signIns, anonymousBody = NOT_SIGNED_IN }) {
   const known = new Set(signedIn);
   const seen = [];
   let anonymous = 0;
@@ -103,7 +103,7 @@ function fakeSite({ signedIn, signIns }) {
       }
       return known.has(cookie)
         ? answer({ data: { parents: { items: [{ id: "1" }] } } }, {}, url.href)
-        : answer(NOT_SIGNED_IN, { cookie: fresh }, url.href);
+        : answer(anonymousBody, { cookie: fresh }, url.href);
     }
     return answer({ ok: true }, { cookie: fresh }, url.href);
   };
@@ -157,7 +157,7 @@ test("when the fresh sign-in is anonymous too, its answer comes back unchanged a
   }
 });
 
-test("a request that must not be repeated (retries 0) is sent again too: the server refused it, it did not run it", async () => {
+test("a request that must not be repeated (retries 0) is sent again when nothing in it ran: every field was refused", async () => {
   const site = fakeSite({ signedIn: [], signIns: [{ id: "fresh", signedIn: true }] });
   const sessions = manager(site, memoryPersistence(stored("lost")));
   try {
@@ -239,6 +239,58 @@ test("a body that can be read only once is not sent again: the first answer come
     assert.deepStrictEqual(await response.json(), NOT_SIGNED_IN);
     assert.strictEqual(site.seen.filter((r) => r.path === "/gql").length, 1);
     assert.strictEqual(site.seen.filter((r) => r.path === "/lookup/test").length, 0);
+  } finally {
+    sessions.dispose();
+  }
+});
+
+test("an answer where a field ran, or another error came too, is never sent again", async () => {
+  const ran = {
+    errors: NOT_SIGNED_IN.errors,
+    data: { queueDeployment: { id: "d1" }, parents: null },
+  };
+  const mixed = {
+    errors: [...NOT_SIGNED_IN.errors, { message: "Bad input", extensions: { code: "BAD_USER_INPUT" } }],
+    data: null,
+  };
+  const bare = { errors: [...NOT_SIGNED_IN.errors, { message: "No extensions" }], data: { a: null } };
+  for (const anonymousBody of [ran, mixed, bare]) {
+    const site = fakeSite({ signedIn: [], signIns: [], anonymousBody });
+    const sessions = manager(site, memoryPersistence(stored("lost")));
+    try {
+      const response = await sessions.csrfFetch(`${ORIGIN}/gql`, { method: "POST", body: "{}" }, 0);
+      assert.deepStrictEqual(await response.json(), anonymousBody);
+      assert.strictEqual(site.seen.filter((r) => r.path === "/gql").length, 1, JSON.stringify(anonymousBody));
+      assert.strictEqual(site.seen.filter((r) => r.path === "/lookup/test").length, 0);
+    } finally {
+      sessions.dispose();
+    }
+  }
+});
+
+test("an answer whose every field is null and every error UNAUTHENTICATED is sent again", async () => {
+  const anonymousBody = { errors: NOT_SIGNED_IN.errors, data: { parents: null } };
+  const site = fakeSite({ signedIn: [], signIns: [{ id: "fresh", signedIn: true }], anonymousBody });
+  const sessions = manager(site, memoryPersistence(stored("lost")));
+  try {
+    const response = await sessions.csrfFetch(`${ORIGIN}/gql`, { method: "POST", body: "{}" }, 0);
+    assert.ok((await response.json()).data.parents);
+    assert.strictEqual(site.seen.filter((r) => r.path === "/gql").length, 2);
+  } finally {
+    sessions.dispose();
+  }
+});
+
+test("an async iterable body is read once: it is not sent again", async () => {
+  const site = fakeSite({ signedIn: [], signIns: [] });
+  const sessions = manager(site, memoryPersistence(stored("lost")));
+  try {
+    async function* body() {
+      yield new TextEncoder().encode("{}");
+    }
+    const response = await sessions.csrfFetch(`${ORIGIN}/gql`, { method: "POST", body: body(), duplex: "half" });
+    assert.deepStrictEqual(await response.json(), NOT_SIGNED_IN);
+    assert.strictEqual(site.seen.filter((r) => r.path === "/gql").length, 1);
   } finally {
     sessions.dispose();
   }
