@@ -174,13 +174,13 @@ are load-bearing rather than stylistic — each records something this repo undi
   (`GatewaySiteHosts`, `GET /api/v1/git-credential/hosts/{host}`, b6p's proposal until web-global serves it) saying it
   is a site the token's account can sign in to (Brendan's ruling, CU-1k5g91bw241). A host rule never decides who gets
   the token: the one rule there is, `*.bluestep.net` (`GitCredential.SITE_DOMAIN`, only when the gateway is under it
-  and `siteHosts` is wired), only routes git's requests to b6p (setup writes its reset pair like any host's), and
+  and `siteHosts` is wired), only routes git's requests to b6p (setup writes its reset pair only when no other system or global helper answers BlueStep sites, or when the consumer passes `replaceSiteHelpers`; otherwise it reports the row in `heldBack` and never cuts off a helper that answers the sites b6p does not), and
   only for exactly one label under the domain, no port, is the gateway asked; a gateway that cannot say is a no and
   records nothing. The helper reads the token once and both asks the gateway with it (`check(host, token)`, through
   `sequenceAs`) and hands git that same token; a vouch is recorded with a SHA-256 fingerprint of the gateway origin
   and that token (`vouchedFor`) and holds only while they match, so another account's token is asked about afresh.
   For status, an entry naming one host under the row is `maybe` for the row (`credentialContextMatch`), so a foreign
-  helper on one site keeps the row unconfigured and setup re-appends b6p's pair after it. Never answer a host from the rule alone, and never widen it to another domain or more labels. `store` and `erase` are no-ops, so a single 401 never deletes the one stored token. Setup
+  helper on one site keeps the row unconfigured and setup re-appends b6p's pair after it only with `replaceSiteHelpers`. Never answer a host from the rule alone, and never widen it to another domain or more labels. `store` and `erase` are no-ops, so a single 401 never deletes the one stored token. Setup
   appends, per host, a new section holding an empty `credential.https://<host>.helper` (the reset, as gh does) then
   b6p's command, as one edit of the file `git var GIT_CONFIG_GLOBAL` names (never computed from `HOME`/`USERPROFILE`)
   under git's own `<file>.lock` (`GitConfigRunner.editFile`, `configFile.ts` parses as git 2.53's `config.c` does;
