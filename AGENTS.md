@@ -83,7 +83,8 @@ are load-bearing rather than stylistic — each records something this repo undi
   `GatewayTokenStore`, read only by token rotation), `gatewaySignIn` (a `GatewaySignInStore`, read only by
   `core.gateway.signIn`), `gatewayUrl()` (core config
   `settings.gatewayUrl`, default `https://gateway.bluestep.net`) and `fetchFn`. `tokens`
-  (`GatewayTokenService`, the caller's own tokens) sits beside `client` and `git`, and knowledge-base
+  (`GatewayTokenService`, the caller's own tokens) and `siteHosts` (`GatewaySiteHosts`, the credential helper's
+  per-host check) sit beside `client` and `git`, and knowledge-base
   and marketplace operations go there too, over that one client, so all REST requests made through
   the client share its sequential queue, and so does every git operation and token rotation
   (`GatewayClient.sequence`, the one queue primitive, which `sequenceAs` and `anonymous` also use);
@@ -164,12 +165,22 @@ are load-bearing rather than stylistic — each records something this repo undi
   is ever public; nothing in core may treat an internal or unknown kind as readable signed out.
 - **`core.gitCredential` (`GitCredentialService`, `src/gitCredential/`) is git's credential helper, and answers
   only an allowlist.** `GitCredentialContext` extends `PlatformContext` with the same non-prompting token source as
-  the gateway, `gatewayUrl()`, `hosts` (`GitCredentialHosts`, the tenant hosts a script pull reached with the token,
-  recorded by `ScriptService.pull` after the git half succeeds) and `gitConfig` (`GitConfigRunner`: git config, git, the global file, file edits). `get`
+  the gateway, `gatewayUrl()`, `hosts` (`GitCredentialHosts`, the tenant hosts proved for the token: by a script pull, recorded by
+  `ScriptService.pull` after the git half succeeds, or by the gateway's word), `siteHosts` (`core.gateway.siteHosts`,
+  optional) and `gitConfig` (`GitConfigRunner`: git config, git, the global file, file edits). `get`
   answers only `protocol=https` with a host exactly on the list (`host[:port]`, port only when not 443, never
   normalized onto an allowed host), never a request naming another username or carrying `url=`; anything else is an empty answer so git
-  asks its other helpers. Never widen the list by a host rule (such as `*.bluestep.net`): a pull that worked is the
-  proof for a tenant. `store` and `erase` are no-ops, so a single 401 never deletes the one stored token. Setup
+  asks its other helpers. A host gets on the list only by proof: a script pull that worked, or the gateway
+  (`GatewaySiteHosts`, `GET /api/v1/git-credential/hosts/{host}`, b6p's proposal until web-global serves it) saying it
+  is a site the token's account can sign in to (Brendan's ruling, CU-1k5g91bw241). A host rule never decides who gets
+  the token: the one rule there is, `*.bluestep.net` (`GitCredential.SITE_DOMAIN`, only when the gateway is under it
+  and `siteHosts` is wired), only routes git's requests to b6p (setup writes its reset pair like any host's), and
+  only for exactly one label under the domain, no port, is the gateway asked; a gateway that cannot say is a no and
+  records nothing. The helper reads the token once and both asks the gateway with it (`check(host, token)`, through
+  `sequenceAs`) and hands git that same token; a vouch is recorded with a SHA-256 fingerprint of the gateway origin
+  and that token (`vouchedFor`) and holds only while they match, so another account's token is asked about afresh.
+  For status, an entry naming one host under the row is `maybe` for the row (`credentialContextMatch`), so a foreign
+  helper on one site keeps the row unconfigured and setup re-appends b6p's pair after it. Never answer a host from the rule alone, and never widen it to another domain or more labels. `store` and `erase` are no-ops, so a single 401 never deletes the one stored token. Setup
   appends, per host, a new section holding an empty `credential.https://<host>.helper` (the reset, as gh does) then
   b6p's command, as one edit of the file `git var GIT_CONFIG_GLOBAL` names (never computed from `HOME`/`USERPROFILE`)
   under git's own `<file>.lock` (`GitConfigRunner.editFile`, `configFile.ts` parses as git 2.53's `config.c` does;

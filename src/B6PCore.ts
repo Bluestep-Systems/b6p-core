@@ -329,13 +329,15 @@ export class B6PCore {
     });
 
     // git's credential helper reads the same stored token the gateway does (never prompting) and
-    // answers only the gateway's host and the tenant hosts recorded by successful script pulls.
+    // answers only the gateway's host and the recorded tenant hosts: those a script pull reached, and
+    // those the gateway vouched for when git first asked about a *.bluestep.net site.
     this.gitCredential = new GitCredentialService({
       ...platform,
       token: gatewayTokenFrom(this.auth),
       signIns: gatewaySignInStoreFrom(this.auth, this.persistence),
       gatewayUrl,
       hosts: this.gitCredentialHosts,
+      siteHosts: this.gateway.siteHosts,
       resets: new GitCredentialResets(this.persistence),
       gitConfig: gitConfigRunner(),
     });

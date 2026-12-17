@@ -130,6 +130,8 @@ export type {
   GatewayPushResult,
 } from "./gateway/GatewayGit";
 export { GatewayTokenService } from "./gateway/GatewayTokenService";
+export { GatewaySiteHosts } from "./gateway/GatewaySiteHosts";
+export type { GatewaySiteHost, GatewaySiteHostCheck, GatewaySiteHostVia } from "./gateway/GatewaySiteHosts";
 export { GatewaySignInService } from "./gateway/GatewaySignIn";
 export type {
   GatewayLoginOptions,
@@ -259,6 +261,7 @@ export { SharedFilePersistence } from "./persistence/SharedFilePersistence";
 export { OrgCache } from "./cache/OrgCache";
 export { ScriptMetaDataStore } from "./cache/ScriptMetaDataStore";
 export { GitCredentialHosts } from "./cache/GitCredentialHosts";
+export type { GitCredentialHostProof, GitCredentialRecordedHost } from "./cache/GitCredentialHosts";
 export { GIT_CONFIG_LOCK, GitCredentialResets } from "./cache/GitCredentialResets";
 export type {
   GitCredentialResetRecord,

@@ -753,7 +753,7 @@ still take `core.script.push` (the CLI's `b6p script push` or publish), which is
 // git runs `<helper> get|store|erase` with the request on stdin; the consumer passes it through:
 process.stdout.write(await core.gitCredential.answer(action, stdinText)); // then exit 0
 
-await core.gitCredential.allowedHosts(); // [{ host: "gateway.bluestep.net", source: "gateway" }, { host, source: "script-pull" }]
+await core.gitCredential.allowedHosts(); // [{ host: "gateway.bluestep.net", source: "gateway" }, { host: "*.bluestep.net", source: "site-domain" }, { host, source: "script-pull" | "gateway-vouched" }]
 await core.gitCredential.setupStatus({ cwd }); // { hosts: [{ host, source, configured, alsoAsked, others }], configured, otherHelpers, scope }
 await core.gitCredential.cloneStatus(cloneDir); // that clone's remote host, read with the clone's own config; null off the list
 await core.gitCredential.setupGit(); // per allowed host: credential.https://<host>.helper = "" then = !b6p auth git-credential; also keptResets
@@ -763,9 +763,22 @@ await core.gitCredential.removeGit(); // { removed, keptResets: [{ url, file, re
 - **What it answers for.** `get` answers `username=b6p` and `password=<token>` only for `protocol=https` and a host
   exactly on the allowlist (`host[:port]`, the port only when not 443): the configured gateway's host when it is https,
   and every tenant host a `core.script.pull` reached through its git proxy with the token
-  ([`GitCredentialHosts`](src/cache/GitCredentialHosts.ts), recorded after the git half of the pull succeeds). No host
-  rule such as `*.bluestep.net` is assumed. A lookalike host, another port, http, a request naming another username
-  or carrying a `url=` (git never sends one to a helper) gets an empty answer, so git asks its other helpers.
+  ([`GitCredentialHosts`](src/cache/GitCredentialHosts.ts), recorded after the git half of the pull succeeds). A
+  lookalike host, another port, http, a request naming another username or carrying a `url=` (git never sends one to
+  a helper) gets an empty answer, so git asks its other helpers.
+- **Sites the gateway vouches for (GitSites).** A GitSite's repository (`https://<site>.bluestep.net/git/general/…`)
+  is often on a site no script pull has reached. When the gateway is under `bluestep.net` and the core wires
+  `core.gateway.siteHosts` (a `B6PCore` does), the list also carries `*.bluestep.net` (`source: "site-domain"`), and
+  setup writes its reset-then-b6p pair like any host's, so git asks b6p about every BlueStep site. The rule only
+  routes: b6p answers such a host (exactly one label under the domain, no port) the first time only after the
+  gateway says it is a site the token's account can sign in to (`GET /api/v1/git-credential/hosts/{host}`, scope
+  `mcp`: `200 {"host","via"}` with `via` `fleet`, `reseller` or `vouched`, as web-global's tenant catalog decides, else `404`), and then records it
+  (`source: "gateway-vouched"`) with a SHA-256 fingerprint of the gateway origin and the token, so later requests
+  with the same token do not ask again and another account's token is asked about afresh. The gateway is asked about
+  exactly the token git is then handed (one read). A no, or a gateway that cannot say, is an empty answer and records
+  nothing. A helper set for one site after b6p's `*.bluestep.net` pair counts against the row in status, and setup
+  puts b6p's pair back after it. The route is b6p-core's proposal, not yet served by web-global: until it is, every
+  check is a no and such a site still asks for a password. `FakeGateway.siteHosts` answers it in specs.
 - **`store` and `erase` do nothing.** The token enters only through the consumer's sign-in. git sends `erase` after
   any 401, and one tenant refusing the token (or an outage answered with a 401) must not sign b6p out everywhere.
 - **git 2.27 or later; 2.42 or later for setup.** Status, `cloneStatus` and removal refuse an older git
@@ -785,7 +798,8 @@ await core.gitCredential.removeGit(); // { removed, keptResets: [{ url, file, re
   as bytes, so a value that is not UTF-8 is kept exactly; a last value continued with a trailing `\` is ended with an
   empty line first; and setup refuses an edit that would change any entry git already reads there. A host already
   set up in the system and global config is left alone, so a second run changes nothing; otherwise b6p's own entries
-  and pair for it are taken out first, so neither line is ever doubled. A tenant recorded later needs another run.
+  and pair for it are taken out first, so neither line is ever doubled. A tenant recorded later needs another run,
+  unless the `*.bluestep.net` pair already covers it.
 - **Status follows git's credential contexts exactly.** `setupStatus()` works out, per host, every entry git 2.53
   applies to it (`credentialContextMatch`, from git's `credential.c` and `urlmatch.c`): every matching entry in config
   order, resets included, not only the most specific. A pattern git can normalize matches by scheme and host

@@ -17,4 +17,12 @@ export namespace GitCredential {
    * @lastreviewed null
    */
   export const DEFAULT_HELPER = "!b6p auth git-credential";
+
+  /**
+   * The domain BlueStep's sites are served under. When the configured gateway's host is under it, setup routes every
+   * `*.<domain>` host to b6p (one `credential.https://*.<domain>.helper` entry), and the helper answers such a host
+   * the first time only after the gateway vouches for it. The domain itself never decides who gets the token.
+   * @lastreviewed null
+   */
+  export const SITE_DOMAIN = "bluestep.net";
 }

@@ -4,11 +4,41 @@ import type { Persistence } from "../providers";
 import { mutatePublic } from "../persistence/lockedMutation";
 
 /**
- * One recorded tenant host: when a script pull last reached its git proxy with the stored token.
+ * What proved a recorded host: a script pull that reached its git proxy with the stored token, or the gateway
+ * vouching that it is one of the caller's sites.
+ * @lastreviewed null
+ */
+export type GitCredentialHostProof = "script-pull" | "gateway";
+
+/**
+ * One recorded tenant host: when it was recorded, and what proved it (a record without `proof`, from before 1.15.0,
+ * was a script pull).
  * @lastreviewed null
  */
 interface RecordedHost {
   readonly recordedAt: number;
+  readonly proof?: GitCredentialHostProof;
+  /**
+   * For a `gateway` proof: the fingerprint of the token and gateway the vouch was for (see {@link record}).
+   * @lastreviewed null
+   */
+  readonly vouchedFor?: string;
+}
+
+/**
+ * A recorded host and what proved it.
+ * @lastreviewed null
+ */
+export interface GitCredentialRecordedHost {
+  readonly host: string;
+  readonly proof: GitCredentialHostProof;
+  /**
+   * For a `gateway` proof, the fingerprint of the token and gateway the vouch was for, `null` when none was
+   * recorded; always `null` for a script pull. Not a secret, but not the token either: a vouch holds only while the
+   * stored token and gateway still give this fingerprint.
+   * @lastreviewed null
+   */
+  readonly vouchedFor: string | null;
 }
 
 type RecordedHosts = Record<string, RecordedHost>;
@@ -18,18 +48,25 @@ function isRecordedHosts(value: unknown): value is RecordedHosts {
     return false;
   }
   return Object.values(value).every(
-    (entry) => typeof entry === "object" && entry !== null && typeof (entry as RecordedHost).recordedAt === "number"
+    (entry) =>
+      typeof entry === "object" &&
+      entry !== null &&
+      typeof (entry as RecordedHost).recordedAt === "number" &&
+      [undefined, "script-pull", "gateway"].includes((entry as RecordedHost).proof) &&
+      ["undefined", "string"].includes(typeof (entry as RecordedHost).vouchedFor)
   );
 }
 
 /**
- * The tenant hosts b6p can `script pull` from: each one is recorded when a pull through that host's
- * git proxy succeeded with the stored token. Together with the gateway's host they are the hosts
- * {@link GitCredentialService} answers git's credential requests for.
+ * The tenant hosts git's credential helper answers for, besides the gateway's: each one is recorded
+ * with its proof, a script pull through that host's git proxy that succeeded with the stored token,
+ * or the gateway vouching that the host is one of the caller's sites
+ * ({@link GatewaySiteHostCheck}). Together with the gateway's host they are the hosts
+ * {@link GitCredentialService} answers git's credential requests for without asking anyone.
  *
- * Core has no other source it could trust for this. The gateway does not list a token's tenant
- * hosts, the org cache forgets a host after three days unused, and no host rule (such as "any
- * `*.bluestep.net`") is taken on faith: a pull that worked is the proof.
+ * Nothing else is trusted for this. The org cache forgets a host after three days unused, and no
+ * host rule (such as "any `*.bluestep.net`") is taken on faith: a host rule may route git's requests
+ * to b6p, but only a pull that worked or the gateway's word puts a host here.
  *
  * Every read and write goes to persistence, never to a copy held in memory, so a recording made by
  * another process (the extension beside the CLI, say) is seen and kept. Each record or forget is
@@ -46,16 +83,36 @@ export class GitCredentialHosts {
    * @lastreviewed null
    */
   async hosts(): Promise<string[]> {
-    return [...toMap(await this.persistence.get<unknown>(PublicKeys.GIT_CREDENTIAL_HOSTS)).keys()].sort();
+    return (await this.recorded()).map((recorded) => recorded.host);
   }
 
   /**
-   * Record the host of `url`, a URL a script pull just reached with the stored token. A URL that
-   * is not https or carries credentials is not recorded.
+   * The recorded hosts with what proved each, sorted by host. A malformed stored value reads as none.
+   * @lastreviewed null
+   */
+  async recorded(): Promise<GitCredentialRecordedHost[]> {
+    return [...toMap(await this.persistence.get<unknown>(PublicKeys.GIT_CREDENTIAL_HOSTS)).entries()]
+      .map(([host, entry]): GitCredentialRecordedHost => {
+        const proof = entry.proof ?? "script-pull";
+        return { host, proof, vouchedFor: proof === "gateway" ? (entry.vouchedFor ?? null) : null };
+      })
+      .sort((a, b) => (a.host < b.host ? -1 : a.host > b.host ? 1 : 0));
+  }
+
+  /**
+   * Record the host of `url`, a URL a script pull just reached with the stored token (`proof`
+   * `script-pull`, the default), or a site the gateway just vouched for (`gateway`, with
+   * `vouchedFor`, the fingerprint of the token and gateway it vouched for, so the vouch is not
+   * taken for another account's token). A URL that is not https or carries credentials is not
+   * recorded. A host already recorded by a script pull keeps that proof.
    * @returns whether the host is now recorded
    * @lastreviewed null
    */
-  async record(url: string | URL): Promise<boolean> {
+  async record(
+    url: string | URL,
+    proof: GitCredentialHostProof = "script-pull",
+    vouchedFor?: string
+  ): Promise<boolean> {
     let parsed: URL;
     try {
       parsed = new URL(url);
@@ -67,7 +124,13 @@ export class GitCredentialHosts {
       return false;
     }
     return this.mutate((recorded) => {
-      recorded.set(host, { recordedAt: Date.now() });
+      const kept = recorded.get(host)?.proof ?? (recorded.has(host) ? "script-pull" : undefined);
+      recorded.set(
+        host,
+        kept === "script-pull" || proof === "script-pull"
+          ? { recordedAt: Date.now(), proof: "script-pull" }
+          : { recordedAt: Date.now(), proof, vouchedFor }
+      );
       return true;
     });
   }
