@@ -95,10 +95,11 @@ function makeService(options = {}) {
   const at = (o) => ({ ...(o ?? {}), cwd: o?.cwd ?? tmp });
   const service = new GitCredentialService({
     logger,
-    token: { token: async () => ("token" in options ? options.token : TOKEN) },
+    token: options.tokenSource ?? { token: async () => ("token" in options ? options.token : TOKEN) },
     signIns: options.signIns,
     gatewayUrl: async () => options.gatewayUrl ?? GATEWAY,
     hosts,
+    siteHosts: options.siteHosts,
     resets,
     gitConfig: {
       run: async (args, o) => {
@@ -1316,7 +1317,11 @@ test("clearSettings and clearAll keep the record of b6p's resets, so a later rem
       await b6p[clear]();
       assert.ok(pub[PublicKeys.GIT_CREDENTIAL_RESETS], `${clear} kept the record`);
       const result = await b6p.gitCredential.removeGit();
-      assert.deepStrictEqual(result, { removed: ["https://gateway.bluestep.net"], keptResets: [] }, clear);
+      assert.deepStrictEqual(
+        result,
+        { removed: ["https://gateway.bluestep.net", "https://*.bluestep.net"], keptResets: [] },
+        `${clear}: a real core also sets up *.bluestep.net`
+      );
       assert.deepStrictEqual(gitGetAll(config.env, GW_KEY), [], `${clear}: no reset of b6p's left behind`);
       assert.deepStrictEqual(gitGetAll(config.env, "credential.helper"), ["cache"]);
     } finally {
@@ -1680,7 +1685,10 @@ test("clear keeps the record whole: a removal during a slow clear still finds b6
     await sleepMs(50);
     const result = await b6p.gitCredential.removeGit();
     await clearing;
-    assert.deepStrictEqual(result, { removed: ["https://gateway.bluestep.net"], keptResets: [] });
+    assert.deepStrictEqual(result, {
+      removed: ["https://gateway.bluestep.net", "https://*.bluestep.net"],
+      keptResets: [],
+    });
     assert.deepStrictEqual(gitGetAll(config.env, GW_KEY), [], "b6p's reset went with its helper");
   } finally {
     b6p.dispose();
@@ -2707,6 +2715,284 @@ test("a script pull that reached the tenant's git proxy records its host; a fail
     .catch(() => undefined);
   assert.ok(fs.existsSync(path.join(workspace, "U123456", "script-8001", "draft", ".git")), "the draft was cloned");
   assert.deepStrictEqual(await hosts.hosts(), [TENANT]);
+});
+
+// ── *.bluestep.net sites the gateway vouches for (CU-1k5g91bw241) ──────
+
+/**
+ * A stand-in gateway check: `sites` maps host → via (or is a function of host and token giving the via); every
+ * call's host is logged in `asked` and its token in `tokens`; `fail` makes it throw.
+ */
+function siteCheck(sites = {}, fail = false) {
+  const asked = [];
+  const tokens = [];
+  return {
+    asked,
+    tokens,
+    check: async (host, token) => {
+      asked.push(host);
+      tokens.push(token);
+      if (fail) {
+        throw new Err.GatewayUnavailableError(`gateway down (token ${TOKEN})`, null, null);
+      }
+      const via = typeof sites === "function" ? sites(host, token) : sites[host];
+      return via === undefined ? null : { host, via };
+    },
+  };
+}
+
+test("without a site check there is no *.bluestep.net row and an unrecorded site gets nothing", async () => {
+  const { service } = makeService();
+  assert.deepStrictEqual(await service.allowedHosts(), [{ host: "gateway.bluestep.net", source: "gateway" }]);
+  assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" })), "");
+});
+
+test("an unrecorded *.bluestep.net site is answered once the gateway vouches, recorded, and not asked again", async () => {
+  const siteHosts = siteCheck({ "gitsite.bluestep.net": "home" });
+  const { service, hosts, persistence } = makeService({ siteHosts });
+  assert.deepStrictEqual(await service.allowedHosts(), [
+    { host: "gateway.bluestep.net", source: "gateway" },
+    { host: "*.bluestep.net", source: "site-domain" },
+  ]);
+  const ask = () => service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net", path: "git/general/x.git" }));
+  assert.strictEqual(await ask(), ANSWER);
+  assert.deepStrictEqual(siteHosts.asked, ["gitsite.bluestep.net"]);
+  const recorded = await hosts.recorded();
+  assert.strictEqual(recorded.length, 1);
+  assert.strictEqual(recorded[0].host, "gitsite.bluestep.net");
+  assert.strictEqual(recorded[0].proof, "gateway");
+  assert.match(recorded[0].vouchedFor, /^[0-9a-f]{64}$/);
+  assert.ok(!JSON.stringify(persistence.data).includes(TOKEN), "only a fingerprint is stored, never the token");
+  assert.deepStrictEqual(siteHosts.tokens, [TOKEN], "the gateway is asked about the token git is handed");
+  assert.strictEqual(persistence.data[PublicKeys.GIT_CREDENTIAL_HOSTS]["gitsite.bluestep.net"].proof, "gateway");
+  assert.strictEqual(await ask(), ANSWER);
+  assert.deepStrictEqual(siteHosts.asked, ["gitsite.bluestep.net"], "a recorded host is answered without asking");
+  assert.deepStrictEqual((await service.allowedHosts()).at(-1), { host: "gitsite.bluestep.net", source: "gateway-vouched" });
+});
+
+test("a site the gateway does not vouch for, or a gateway that cannot say, gets nothing and is not recorded", async () => {
+  const refused = siteCheck({});
+  const first = makeService({ siteHosts: refused });
+  assert.strictEqual(await first.service.answer("get", req({ protocol: "https", host: "other.bluestep.net" })), "");
+  assert.deepStrictEqual(refused.asked, ["other.bluestep.net"]);
+  assert.deepStrictEqual(await first.hosts.hosts(), []);
+
+  const down = siteCheck({ "gitsite.bluestep.net": "home" }, true);
+  const second = makeService({ siteHosts: down });
+  warnings.length = 0;
+  assert.strictEqual(await second.service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" })), "");
+  assert.deepStrictEqual(await second.hosts.hosts(), []);
+  assert.strictEqual(warnings.length, 1);
+  assert.ok(!warnings[0].includes(TOKEN), "the warning quotes nothing from the error");
+});
+
+test("only one label under bluestep.net, https, no port, as git's * matches, is ever sent to the gateway", async () => {
+  const siteHosts = siteCheck({});
+  const { service } = makeService({ siteHosts });
+  for (const fields of [
+    { protocol: "https", host: "a.b.bluestep.net" },
+    { protocol: "https", host: "gitsite.bluestep.net:8443" },
+    { protocol: "https", host: "bluestep.net" },
+    { protocol: "https", host: "gitsite.bluestep.net.evil.com" },
+    { protocol: "https", host: "gitsitebluestep.net" },
+    { protocol: "https", host: "-x.bluestep.net" },
+    { protocol: "https", host: "gitsite.bluestep.net." },
+    { protocol: "http", host: "gitsite.bluestep.net" },
+    { protocol: "https", host: "gitsite.bluestep.net", username: "alice" },
+    { url: "https://gitsite.bluestep.net/x.git" },
+  ]) {
+    assert.strictEqual(await service.answer("get", req(fields)), "", JSON.stringify(fields));
+  }
+  assert.deepStrictEqual(siteHosts.asked, []);
+  assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "GitSite.bluestep.net:443" })), "");
+  assert.deepStrictEqual(siteHosts.asked, ["gitsite.bluestep.net"], "case and :443 normalize as for any host");
+});
+
+test("no usable token: the gateway is never asked", async () => {
+  const siteHosts = siteCheck({ "gitsite.bluestep.net": "home" });
+  for (const token of [undefined, "not a token"]) {
+    const { service } = makeService({ siteHosts, token });
+    assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" })), "");
+  }
+  assert.deepStrictEqual(siteHosts.asked, []);
+});
+
+test("a gateway not under bluestep.net brings no *.bluestep.net row and never asks", async () => {
+  const siteHosts = siteCheck({ "gitsite.bluestep.net": "home" });
+  for (const gatewayUrl of ["https://gateway.example.com", "https://gateway.bluestep.net:8443", "http://127.0.0.1:9"]) {
+    const { service } = makeService({ siteHosts, gatewayUrl });
+    assert.ok(!(await service.allowedHosts()).some((h) => h.source === "site-domain"), gatewayUrl);
+    assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" })), "");
+  }
+  assert.deepStrictEqual(siteHosts.asked, []);
+});
+
+test("a script pull's proof is kept when the gateway also vouches; a stored record without proof is a script pull", async () => {
+  const persistence = memoryPersistence({
+    [PublicKeys.GIT_CREDENTIAL_HOSTS]: { [TENANT]: { recordedAt: 1 } },
+  });
+  const hosts = new GitCredentialHosts(persistence);
+  assert.deepStrictEqual(await hosts.recorded(), [{ host: TENANT, proof: "script-pull", vouchedFor: null }]);
+  await hosts.record(`https://${TENANT}/`, "gateway", "f1");
+  assert.deepStrictEqual(await hosts.recorded(), [{ host: TENANT, proof: "script-pull", vouchedFor: null }]);
+  await hosts.record("https://gitsite.bluestep.net/", "gateway", "f1");
+  assert.deepStrictEqual((await hosts.recorded())[1], {
+    host: "gitsite.bluestep.net",
+    proof: "gateway",
+    vouchedFor: "f1",
+  });
+  await hosts.record("https://gitsite.bluestep.net/");
+  assert.deepStrictEqual(await hosts.recorded(), [
+    { host: TENANT, proof: "script-pull", vouchedFor: null },
+    { host: "gitsite.bluestep.net", proof: "script-pull", vouchedFor: null },
+  ], "a later script pull upgrades the gateway's word to the stronger proof");
+  persistence.data[PublicKeys.GIT_CREDENTIAL_HOSTS] = { x: { recordedAt: 1, proof: "guess" } };
+  assert.deepStrictEqual(await hosts.recorded(), [], "an unknown proof makes the stored value malformed");
+});
+
+test("setup writes one *.bluestep.net pair; hosts under it get none of their own; removal takes it out", async () => {
+  const config = scratchConfig("[credential]\n\thelper = cache\n");
+  const { service, hosts } = makeService({ config, siteHosts: siteCheck({}) });
+  await hosts.record(`https://${TENANT}/`);
+  await hosts.record("https://gitsite.bluestep.net/", "gateway", "f1");
+  await hosts.record("https://tenant.example.com/");
+
+  const result = await service.setupGit();
+  assert.deepStrictEqual(result.added, ["gateway.bluestep.net", "*.bluestep.net", "tenant.example.com"]);
+  assert.deepStrictEqual(result.alreadyConfigured, [TENANT, "gitsite.bluestep.net"]);
+  assert.deepStrictEqual(
+    result.hosts.map((h) => [h.host, h.source, h.configured]),
+    [
+      ["gateway.bluestep.net", "gateway", true],
+      ["*.bluestep.net", "site-domain", true],
+      [TENANT, "script-pull", true],
+      ["gitsite.bluestep.net", "gateway-vouched", true],
+      ["tenant.example.com", "script-pull", true],
+    ]
+  );
+  assert.deepStrictEqual(gitGetAll(config.env, "credential.https://*.bluestep.net.helper"), [
+    "",
+    GitCredential.DEFAULT_HELPER,
+  ]);
+  assert.deepStrictEqual(gitGetAll(config.env, `credential.https://${TENANT}.helper`), []);
+  assert.deepStrictEqual((await service.setupGit()).added, [], "a second run adds nothing");
+
+  await service.removeGit();
+  assert.deepStrictEqual(gitGetAll(config.env, "credential.https://*.bluestep.net.helper"), []);
+  assert.deepStrictEqual(gitGetAll(config.env, "credential.helper"), ["cache"]);
+});
+
+test("end to end: git asks b6p alone for a new GitSite host; a store helper never sees the token; others get nothing", async () => {
+  const storeFile = path.join(tmp, `store-${++configN}`).replace(/\\/g, "/");
+  const scratch = scratchHome({ ".gitconfig": `[credential]\n\thelper = store --file=${storeFile}\n` });
+  const stateFile = path.join(tmp, `state-${++configN}.json`);
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({ token: TOKEN, gatewayUrl: GATEWAY, public: {}, vouched: ["gitsite.bluestep.net"] })
+  );
+  const script = path.join(__dirname, "support", "GitCredentialHelper.js").replace(/\\/g, "/");
+  const helper = `!"${process.execPath.replace(/\\/g, "/")}" "${script}" "${stateFile.replace(/\\/g, "/")}"`;
+  const { service } = makeService({ config: { env: scratch.env }, siteHosts: siteCheck({}) });
+  await service.setupGit({ helper });
+
+  const filled = credential("fill", "protocol=https\nhost=gitsite.bluestep.net\npath=git/general/site.git\n\n", scratch.env);
+  assert.strictEqual(filled.status, 0, filled.stderr);
+  assert.match(filled.stdout, new RegExp(`^password=${TOKEN}$`, "m"));
+  credential("approve", filled.stdout + "\n", scratch.env);
+  assert.ok(!fs.existsSync(storeFile) || !fs.readFileSync(storeFile, "utf8").includes(TOKEN), "store never saw it");
+
+  const other = credential("fill", "protocol=https\nhost=other.bluestep.net\n\n", scratch.env);
+  assert.notStrictEqual(other.status, 0, "b6p answers nothing and the reset leaves git no other helper to ask");
+  assert.ok(!other.stdout.includes(TOKEN));
+});
+
+test("review 1: a vouch holds only for the token it was made for; another account's token asks the gateway again", async () => {
+  const OTHER = "b6pt_credentialHelperOtherAccount";
+  let stored = TOKEN;
+  const siteHosts = siteCheck((host, token) => (token === TOKEN ? "home" : undefined));
+  const persistence = memoryPersistence();
+  const make = (gatewayUrl) => makeService({ persistence, siteHosts, token: stored, gatewayUrl }).service;
+  const ask = (service) => service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" }));
+  assert.strictEqual(await ask(make()), ANSWER);
+  stored = OTHER;
+  assert.strictEqual(await ask(make()), "", "the new account cannot sign in there: nothing");
+  assert.deepStrictEqual(siteHosts.tokens, [TOKEN, OTHER], "the gateway was asked again, about the new token");
+  stored = TOKEN;
+  assert.strictEqual(await ask(make()), ANSWER);
+  assert.strictEqual(await ask(make()), ANSWER);
+  assert.strictEqual(siteHosts.tokens.length, 2, "a refusal left the first token's record: answered without asking");
+  assert.strictEqual(await ask(make("https://gateway2.bluestep.net")), ANSWER);
+  assert.strictEqual(siteHosts.tokens.length, 3, "another gateway's vouch is not this one's: asked again");
+});
+
+test("review 1: a gateway-vouched record off the *.bluestep.net row, or without a fingerprint, is never answered", async () => {
+  const persistence = memoryPersistence({
+    [PublicKeys.GIT_CREDENTIAL_HOSTS]: { "gitsite.bluestep.net": { recordedAt: 1, proof: "gateway" } },
+  });
+  const plain = makeService({ persistence });
+  assert.strictEqual(await plain.service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" })), "");
+});
+
+test("review 2: git is handed exactly the token the gateway vouched for, even when the store changes after", async () => {
+  const reads = [TOKEN, "b6pt_credentialHelperSwappedInToken"];
+  const siteHosts = siteCheck({ "gitsite.bluestep.net": "home" });
+  const { service } = makeService({ siteHosts, tokenSource: { token: async () => reads.shift() } });
+  assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" })), ANSWER);
+  assert.deepStrictEqual(siteHosts.tokens, [TOKEN]);
+  assert.strictEqual(reads.length, 1, "the token was read once");
+});
+
+test("review 3: a helper on one site after b6p's *.bluestep.net pair leaves the row not configured; setup repairs it", async () => {
+  const storeFile = path.join(tmp, `store-${++configN}`).replace(/\\/g, "/");
+  const scratch = scratchHome({ ".gitconfig": "" });
+  const stateFile = path.join(tmp, `state-${++configN}.json`);
+  fs.writeFileSync(
+    stateFile,
+    JSON.stringify({ token: TOKEN, gatewayUrl: GATEWAY, public: {}, vouched: ["gitsite.bluestep.net"] })
+  );
+  const script = path.join(__dirname, "support", "GitCredentialHelper.js").replace(/\\/g, "/");
+  const helper = `!"${process.execPath.replace(/\\/g, "/")}" "${script}" "${stateFile.replace(/\\/g, "/")}"`;
+  const { service } = makeService({ config: { env: scratch.env }, siteHosts: siteCheck({}) });
+  await service.setupGit({ helper });
+  execFileSync(
+    "git",
+    ["config", "--global", "--add", "credential.https://gitsite.bluestep.net.helper", `store --file=${storeFile}`],
+    { env: scratch.env }
+  );
+  const row = async (s) => (await s.setupStatus({ helper })).hosts.find((h) => h.source === "site-domain");
+  const before = await row(service);
+  assert.strictEqual(before.configured, false);
+  assert.deepStrictEqual(before.alsoAsked, [`store --file=${storeFile}`]);
+
+  const repaired = await service.setupGit({ helper });
+  assert.ok(repaired.added.includes("*.bluestep.net"), JSON.stringify(repaired.added));
+  assert.strictEqual((await row(service)).configured, true);
+  const filled = credential("fill", "protocol=https\nhost=gitsite.bluestep.net\n\n", scratch.env);
+  assert.strictEqual(filled.status, 0, filled.stderr);
+  assert.match(filled.stdout, new RegExp(`^password=${TOKEN}$`, "m"));
+  credential("approve", filled.stdout + "\n", scratch.env);
+  assert.ok(!fs.existsSync(storeFile) || !fs.readFileSync(storeFile, "utf8").includes(TOKEN), "store never saw it");
+
+  const unrelated = scratchHome({
+    ".gitconfig":
+      `[credential "https://gitsite.example.com"]\n\thelper = store --file=${storeFile}\n` +
+      `[credential "https://a.b.bluestep.net"]\n\thelper = store --file=${storeFile}\n`,
+  });
+  const other = makeService({ config: { env: unrelated.env }, siteHosts: siteCheck({}) });
+  await other.service.setupGit({ helper });
+  assert.strictEqual((await row(other.service)).configured, true, "another domain, or more labels, does not apply");
+});
+
+test("review 3: credentialContextMatch for the *.bluestep.net row: one site's entry is maybe, others as before", () => {
+  const row = "*.bluestep.net";
+  assert.strictEqual(credentialContextMatch("https://*.bluestep.net", row), "yes");
+  assert.strictEqual(credentialContextMatch("https://gitsite.bluestep.net", row), "maybe");
+  assert.strictEqual(credentialContextMatch("https://GitSite.bluestep.net:443/", row), "maybe");
+  assert.strictEqual(credentialContextMatch("gitsite.bluestep.net", row), "maybe", "a partial pattern too");
+  assert.strictEqual(credentialContextMatch("https://gitsite.bluestep.net:8443", row), "no");
+  assert.strictEqual(credentialContextMatch("https://a.b.bluestep.net", row), "no");
+  assert.strictEqual(credentialContextMatch("https://gitsite.example.com", row), "no");
+  assert.strictEqual(credentialContextMatch("https://gitsite.bluestep.net", "acme.bluestep.net"), "no");
 });
 
 (async () => {

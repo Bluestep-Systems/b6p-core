@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import * as path from "node:path";
 import type { GitCredentialResetRecord } from "../cache/GitCredentialResets";
 import { GitCredential } from "../constants/GitCredential";
 import { Err } from "../Err";
 import { parseGatewayOrigin } from "../gateway/GatewayClient";
+import type { GatewaySiteHostCheck } from "../gateway/GatewaySiteHosts";
 import { gatewayTokenProblem } from "../gateway/GatewayToken";
 import { appendPair, keepsEntries, pairsIn, parseConfigFile, removePair } from "./configFile";
 import {
@@ -27,10 +29,15 @@ import { credentialHostOf, requestedCredentialHost } from "./hosts";
  * Where an allowed host comes from.
  *
  * - `gateway`: the configured gateway (`settings.gatewayUrl`), when it is https.
+ * - `site-domain`: `*.bluestep.net` ({@link GitCredential.SITE_DOMAIN}), when the gateway is under that domain and
+ *   the service has a {@link GitCredentialContext.siteHosts} check. Not a host that is answered as such: setup routes
+ *   every such host to b6p, and the helper answers one only once it is recorded, the first time after the gateway
+ *   vouched for it.
  * - `script-pull`: a tenant host a script pull reached with the stored token.
+ * - `gateway-vouched`: a tenant host the gateway said is one of the caller's sites.
  * @lastreviewed null
  */
-export type GitCredentialHostSource = "gateway" | "script-pull";
+export type GitCredentialHostSource = "gateway" | "site-domain" | "script-pull" | "gateway-vouched";
 
 /**
  * A host b6p answers git's credential requests for.
@@ -339,8 +346,10 @@ export class GitCredentialService {
   constructor(private readonly ctx: GitCredentialContext) {}
 
   /**
-   * The hosts answered for, the gateway first. An unusable gateway URL, or one that is not https
-   * (loopback http, used in development), contributes none.
+   * The hosts set up and answered for: the gateway first, then the `*.bluestep.net` row (`site-domain`) when it
+   * applies, then the recorded hosts. An unusable gateway URL, or one that is not https (loopback http, used in
+   * development), contributes neither of the first two. The `site-domain` row is never answered as a host: it names
+   * the hosts git asks b6p about, each answered only once the gateway vouched for it.
    * @lastreviewed null
    */
   async allowedHosts(): Promise<GitCredentialHost[]> {
@@ -349,9 +358,13 @@ export class GitCredentialService {
     if (gateway !== null) {
       allowed.push({ host: gateway, source: "gateway" });
     }
-    for (const host of await this.ctx.hosts.hosts()) {
+    const sites = await this.siteDomainPattern();
+    if (sites !== null) {
+      allowed.push({ host: sites, source: "site-domain" });
+    }
+    for (const { host, proof } of await this.ctx.hosts.recorded()) {
       if (host !== gateway) {
-        allowed.push({ host, source: "script-pull" });
+        allowed.push({ host, source: proof === "gateway" ? "gateway-vouched" : "script-pull" });
       }
     }
     return allowed;
@@ -482,7 +495,9 @@ export class GitCredentialService {
       const alreadyConfigured: string[] = [];
       const keptResets: GitCredentialKeptReset[] = [];
       for (const host of before.hosts) {
-        if (host.configured) {
+        // Re-read against the entries as they now are: the `*.bluestep.net` pair written for an earlier row already
+        // sets up every host under it, so none of those gets a pair of its own.
+        if (askedFor(entries.filter(isWritableScope), host.host, helpers).configured) {
           alreadyConfigured.push(host.host);
           continue;
         }
@@ -777,17 +792,119 @@ export class GitCredentialService {
       return "";
     }
     const requested = requestedCredentialHost(host);
-    if (requested === null || !(await this.allowedHosts()).some((allowed) => allowed.host === requested)) {
+    if (requested === null) {
       return "";
     }
+    const listed = (await this.allowedHosts()).find((entry) => entry.host === requested);
+    const underSites = await this.underSiteDomain(requested);
+    if (listed === undefined && !underSites) {
+      return "";
+    }
+    // Read once: the gateway is asked about exactly this token, and git is handed exactly this token.
     const token = await this.ctx.token.token();
     if (token === undefined || gatewayTokenProblem(token) !== null) {
+      return "";
+    }
+    // A vouch holds only for the token and gateway it was made for; for any other the gateway is asked again.
+    const answered =
+      (listed !== undefined && listed.source !== "gateway-vouched") ||
+      (listed?.source === "gateway-vouched" && (await this.stillVouched(requested, token))) ||
+      (underSites && (await this.vouched(requested, token)));
+    if (!answered) {
       return "";
     }
     if (!(await this.ownGatewayOrNotGateway(token, requested))) {
       return "";
     }
     return `username=${GitCredential.USERNAME}\npassword=${token}\n`;
+  }
+
+  /**
+   * Whether `requested` is one host under the `*.bluestep.net` row, as git's `*` label matches: exactly one label
+   * before the domain, no port. `false` when the row does not apply.
+   * @lastreviewed null
+   */
+  private async underSiteDomain(requested: string): Promise<boolean> {
+    if ((await this.siteDomainPattern()) === null) {
+      return false;
+    }
+    const suffix = `.${GitCredential.SITE_DOMAIN}`;
+    return requested.endsWith(suffix) && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(requested.slice(0, -suffix.length));
+  }
+
+  /**
+   * Ask the gateway whether `requested` is one of the sites of `token`'s account, and record it when it is, with the
+   * fingerprint of `token` and the gateway, so later requests with the same token are answered without asking. A
+   * gateway that cannot say is a no for this request: nothing is recorded, and git asks elsewhere.
+   * @lastreviewed null
+   */
+  private async vouched(requested: string, token: string): Promise<boolean> {
+    const check = this.ctx.siteHosts;
+    const fingerprint = await this.fingerprint(token);
+    if (check === undefined || fingerprint === null) {
+      return false;
+    }
+    let site: Awaited<ReturnType<GatewaySiteHostCheck["check"]>>;
+    try {
+      site = await check.check(requested, token);
+    } catch {
+      this.ctx.logger.warn(
+        "The gateway could not say whether a git host is one of your sites; git will ask elsewhere."
+      );
+      return false;
+    }
+    if (site === null || site.host !== requested) {
+      return false;
+    }
+    try {
+      await this.ctx.hosts.record(`https://${requested}/`, "gateway", fingerprint);
+    } catch {
+      // Answered all the same: the gateway's word holds for this request; the next one asks again.
+      this.ctx.logger.warn("A git host the gateway vouched for could not be recorded.");
+    }
+    return true;
+  }
+
+  /**
+   * Whether the gateway vouch recorded for `requested` was made for `token` on the configured gateway. A record with
+   * no fingerprint, or a gateway URL that gives none, is never a match.
+   * @lastreviewed null
+   */
+  private async stillVouched(requested: string, token: string): Promise<boolean> {
+    const recorded = (await this.ctx.hosts.recorded()).find((entry) => entry.host === requested)?.vouchedFor ?? null;
+    const current = await this.fingerprint(token);
+    return recorded !== null && current !== null && recorded === current;
+  }
+
+  /**
+   * The fingerprint a gateway vouch is recorded with: SHA-256 of the configured gateway's origin and `token`, so a
+   * vouch is never taken for another account's token or another gateway's word. `null` when the gateway URL is
+   * unusable. One-way: the token cannot be read back from it.
+   * @lastreviewed null
+   */
+  private async fingerprint(token: string): Promise<string | null> {
+    let origin: string;
+    try {
+      origin = parseGatewayOrigin(await this.ctx.gatewayUrl());
+    } catch {
+      return null;
+    }
+    return createHash("sha256").update(`${origin}\n${token}`).digest("hex");
+  }
+
+  /**
+   * `*.bluestep.net` when the configured gateway's host is under {@link GitCredential.SITE_DOMAIN} and a
+   * {@link GitCredentialContext.siteHosts} check is wired, else `null`.
+   * @lastreviewed null
+   */
+  private async siteDomainPattern(): Promise<string | null> {
+    if (this.ctx.siteHosts === undefined) {
+      return null;
+    }
+    const gateway = await this.gatewayHost();
+    return gateway !== null && gateway.endsWith(`.${GitCredential.SITE_DOMAIN}`)
+      ? `*.${GitCredential.SITE_DOMAIN}`
+      : null;
   }
 
   /**

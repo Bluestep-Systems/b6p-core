@@ -15,6 +15,7 @@ import type {
   GatewayTokenRecord,
   JsonValue,
 } from "../types";
+import type { GatewaySiteHostVia } from "../gateway/GatewaySiteHosts";
 
 /**
  * The gateway's default lifetime for a minted token with no `expiresAt`.
@@ -316,7 +317,9 @@ export interface FakeGatewayRoute {
  * proposed them under CU-1k5g91btqvr: `PATCH /api/v1/tokens/{id}` `{refreshable}`, and a rotation's
  * `expiresAt`; see {@link refreshableServed}), device sign-in (`POST /api/v1/device-logins` and `.../poll`, no token,
  * steered with {@link approveDeviceLogin}, {@link denyDeviceLogin}, {@link expireDeviceLogin}, {@link slowDownPolls};
- * 404 when {@link deviceLoginEnabled} is off) and `GET /api/v1/auth/options`, and `404 not-found` for anything else.
+ * 404 when {@link deviceLoginEnabled} is off), `GET /api/v1/auth/options`, the proposed git credential host check
+ * (`GET /api/v1/git-credential/hosts/{host}`, scope `mcp`; see {@link siteHosts}), and `404 not-found` for anything
+ * else.
  * A rotation honours `Idempotency-Key`: a retry with the same presenting token and key within 10
  * minutes gets the first attempt's answer and rotates nothing (see {@link loseNextRotateAnswer}).
  * Tokens are granted explicitly with their scopes; a request without one is `401 token-missing`,
@@ -463,6 +466,12 @@ export class FakeGateway {
    * @lastreviewed null
    */
   historyManager = true;
+  /**
+   * The sites the caller can sign in to, by host, for `GET /api/v1/git-credential/hosts/{host}` (scope `mcp`; b6p-core's
+   * proposed contract, CU-1k5g91bw241): a host here answers `200 {"host","via"}`, any other `404 not-found`.
+   * @lastreviewed null
+   */
+  readonly siteHosts = new Map<string, GatewaySiteHostVia>();
   /**
    * Milliseconds each built-in route waits before answering (to observe concurrency).
    * @lastreviewed null
@@ -769,6 +778,18 @@ export class FakeGateway {
       if (method === "POST" && url.pathname === Gateway.Paths.REGISTRY_REPOS) {
         if (this.authorize(req, res, Gateway.Scopes.REGISTRY_PUSH)) {
           this.handleRepoCreate(body, res);
+        }
+        return;
+      }
+      if (method === "GET" && url.pathname.startsWith(`${Gateway.Paths.GIT_CREDENTIAL_HOSTS}/`)) {
+        if (this.authorize(req, res, Gateway.Scopes.MCP)) {
+          const host = decodeURIComponent(url.pathname.slice(Gateway.Paths.GIT_CREDENTIAL_HOSTS.length + 1));
+          const via = this.siteHosts.get(host);
+          if (via === undefined) {
+            sendJson(res, 404, { error: "not-found", message: "Not one of your sites." });
+          } else {
+            sendJson(res, 200, { host, via });
+          }
         }
         return;
       }

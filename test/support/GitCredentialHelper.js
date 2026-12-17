@@ -2,8 +2,10 @@
 // (`!node GitCredentialHelper.js <state.json>`), it answers through the COMPILED GitCredentialService, exactly as a
 // consumer wires it: stdin in, the answer on stdout, exit 0 whatever the answer.
 //
-// <state.json> holds { token, gatewayUrl, public }: the stored token, the configured gateway URL and the public
-// persistence (where GitCredentialHosts keeps the recorded tenant hosts).
+// <state.json> holds { token, gatewayUrl, public, vouched? }: the stored token, the configured gateway URL, the public
+// persistence (where GitCredentialHosts keeps the recorded tenant hosts) and, when present, the hosts a stand-in
+// gateway vouches for (wired as `siteHosts`, so the `*.bluestep.net` row applies). The helper never writes, so a
+// vouched host is answered but not recorded.
 
 const fs = require("node:fs");
 const { GitCredentialService, GitCredentialHosts, GitCredentialResets } = require("../../dist/index.js");
@@ -22,6 +24,10 @@ const service = new GitCredentialService({
   token: { token: async () => state.token },
   gatewayUrl: async () => state.gatewayUrl,
   hosts: new GitCredentialHosts(persistence),
+  siteHosts:
+    state.vouched === undefined
+      ? undefined
+      : { check: async (host) => (state.vouched.includes(host) ? { host, via: "home" } : null) },
   resets: new GitCredentialResets(persistence),
   gitConfig: {
     run: async () => {
