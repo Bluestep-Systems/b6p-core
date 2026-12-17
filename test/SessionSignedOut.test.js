@@ -94,9 +94,13 @@ function fakeSite({ signedIn, signIns }) {
     }
     const fresh = known.has(cookie) ? undefined : `anonymous-${++anonymous}`;
     if (url.pathname === "/csrf-token") {
-      return answer("csrf-1", { cookie: fresh }, url.href);
+      return answer(`csrf-${fresh || cookie}`, { cookie: fresh }, url.href);
     }
     if (url.pathname === "/gql") {
+      if (known.has(cookie)) {
+        // The token must be the one this session was handed, as the server checks it.
+        assert.strictEqual(headers.get("b6p-csrf-token"), `csrf-${cookie}`, "the CSRF token belongs to the session");
+      }
       return known.has(cookie)
         ? answer({ data: { parents: { items: [{ id: "1" }] } } }, {}, url.href)
         : answer(NOT_SIGNED_IN, { cookie: fresh }, url.href);
@@ -110,7 +114,9 @@ function manager(site, persistence, said = []) {
   return new SessionManager(persistence, NOOP_LOGGER, AUTH, () => false, recordingPrompt(said), site.transport);
 }
 
-const stored = (id) => ({ [ORIGIN]: { lastTouched: Date.now(), JSESSIONID: id, INGRESSCOOKIE: null, lastCsrfToken: null } });
+const stored = (id) => ({
+  [ORIGIN]: { lastTouched: Date.now(), JSESSIONID: id, INGRESSCOOKIE: null, lastCsrfToken: null },
+});
 
 test("a stored session the server lost is signed in again, and the request answered", async () => {
   const site = fakeSite({ signedIn: [], signIns: [{ id: "fresh", signedIn: true }] });
@@ -176,6 +182,63 @@ test("a sign-in that fails on the second send is thrown as it is, and starts no 
     assert.strictEqual(site.seen.filter((r) => r.path === "/lookup/test").length, 1);
     assert.strictEqual(site.seen.filter((r) => r.path === "/gql").length, 1);
     assert.deepStrictEqual(said, ["Session no longer signed in, signing in again..."]);
+  } finally {
+    sessions.dispose();
+  }
+});
+
+test("a signed-in session the access gate refused (sessionRefusal) is left alone, and its answer returned", async () => {
+  const refused = {
+    errors: [
+      {
+        message: "This organization is locked.",
+        extensions: {
+          code: "UNAUTHENTICATED",
+          sessionRefusal: { kind: "PLACE", reason: "ORGANIZATION_LOCKED", message: "This organization is locked." },
+        },
+      },
+    ],
+    data: null,
+  };
+  const site = fakeSite({ signedIn: ["good"], signIns: [] });
+  let gql = 0;
+  const transport = async (url, init) => {
+    url = new URL(url);
+    if (url.pathname === "/gql") {
+      gql++;
+      return answer(refused, {}, url.href);
+    }
+    return site.transport(url, init);
+  };
+  const persistence = memoryPersistence(stored("good"));
+  const said = [];
+  const sessions = manager({ transport }, persistence, said);
+  try {
+    const response = await sessions.csrfFetch(`${ORIGIN}/gql`, { method: "POST", body: "{}" });
+    assert.deepStrictEqual(await response.json(), refused);
+    assert.strictEqual(gql, 1);
+    assert.strictEqual(site.seen.filter((r) => r.path === "/lookup/test").length, 0);
+    assert.strictEqual(persistence.sessions()[ORIGIN].JSESSIONID, "good");
+    assert.deepStrictEqual(said, []);
+  } finally {
+    sessions.dispose();
+  }
+});
+
+test("a body that can be read only once is not sent again: the first answer comes back", async () => {
+  const site = fakeSite({ signedIn: [], signIns: [] });
+  const sessions = manager(site, memoryPersistence(stored("lost")));
+  try {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{}"));
+        controller.close();
+      },
+    });
+    const response = await sessions.csrfFetch(`${ORIGIN}/gql`, { method: "POST", body, duplex: "half" });
+    assert.deepStrictEqual(await response.json(), NOT_SIGNED_IN);
+    assert.strictEqual(site.seen.filter((r) => r.path === "/gql").length, 1);
+    assert.strictEqual(site.seen.filter((r) => r.path === "/lookup/test").length, 0);
   } finally {
     sessions.dispose();
   }

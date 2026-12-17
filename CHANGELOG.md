@@ -19,8 +19,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   more over a fresh sign-in with the stored token. If that answer is anonymous too, it is returned unchanged, so the
   caller reports the server's own message. Every `/gql` caller gets this (`core.schema`, `core.component`,
   `core.gitSite` and a consumer's own `csrfFetch`), a request sent with `retries` 0 included: the server refused the
-  anonymous request, it did not run it. Other paths and other GraphQL errors are untouched, and `csrfFetch`'s
-  signature is unchanged.
+  anonymous request, it did not run it. An answer that carries `extensions.sessionRefusal` (a signed-in session the
+  server's access gate refused: a locked organization, an address filter, a credential to renew) is returned as it
+  is, with no new sign-in, so the caller still reports the server's reason. Other paths and other GraphQL errors are
+  untouched, and `csrfFetch`'s signature is unchanged.
 
 ### Added
 

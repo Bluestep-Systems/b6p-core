@@ -97,7 +97,8 @@ export class SessionManager {
    * stored session is no longer signed in on the server: the session is dropped and the request is sent once more
    * over a fresh sign-in. When that one is anonymous too, its answer is returned as it is, for the caller to report.
    * This holds with `retries` 0 as well: the server refuses an anonymous request, it does not run it, so sending it
-   * again repeats nothing. An error from the second send is thrown as it is, and never starts a third.
+   * again repeats nothing. An error from the second send is thrown as it is, and never starts a third. A body that
+   * can be read only once (a stream) is not sent again: its first answer is returned.
    * @lastreviewed null
    */
   public async csrfFetch(
@@ -107,7 +108,7 @@ export class SessionManager {
   ): Promise<Response> {
     url = new URL(url);
     const response = await this.sendWithCsrf(url, options, retries);
-    if (!(await this.saysNotSignedIn(url, response))) {
+    if (options?.body instanceof ReadableStream || !(await this.saysNotSignedIn(url, response))) {
       return response;
     }
     await this.deleteSession(url.origin);
@@ -281,7 +282,10 @@ export class SessionManager {
    * server lost or ended the session behind a stored cookie (a pod restart, a token-bound session signed out): the
    * server then hands out a new, anonymous session, and `processResponse` stores its cookie as if it were signed in.
    * Reads a copy of the body, so the caller can still read the response. Anything that is not such an answer
-   * (another path, not JSON, another shape) is `false`.
+   * (another path, not JSON, another shape) is `false`. So is an answer whose error carries
+   * `extensions.sessionRefusal`: there the session is still signed in and the server's access gate refused it (a
+   * locked organization, an address filter, a credential to renew), so a new sign-in would be refused the same way
+   * and would hide the server's reason from the caller.
    * @lastreviewed null
    */
   private async saysNotSignedIn(url: URL, response: Response): Promise<boolean> {
@@ -293,18 +297,26 @@ export class SessionManager {
       if (typeof body !== "object" || body === null || !("errors" in body) || !Array.isArray(body.errors)) {
         return false;
       }
-      return body.errors.some((error: unknown) => {
+      let anonymous = false;
+      for (const error of body.errors as unknown[]) {
         if (typeof error !== "object" || error === null || !("extensions" in error)) {
-          return false;
+          continue;
         }
         const extensions: unknown = error.extensions;
-        return (
-          typeof extensions === "object" &&
-          extensions !== null &&
-          "code" in extensions &&
-          extensions.code === GQL_UNAUTHENTICATED
-        );
-      });
+        if (
+          typeof extensions !== "object" ||
+          extensions === null ||
+          !("code" in extensions) ||
+          extensions.code !== GQL_UNAUTHENTICATED
+        ) {
+          continue;
+        }
+        if ("sessionRefusal" in extensions) {
+          return false;
+        }
+        anonymous = true;
+      }
+      return anonymous;
     } catch {
       return false;
     }

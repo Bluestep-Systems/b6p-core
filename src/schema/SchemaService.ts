@@ -256,6 +256,7 @@ export class SchemaService {
    * Posts one operation to the org's `/gql` and returns its `data`.
    * @param operation The schema operation's name, for the error that names it
    * @param retries Passed to the session manager's retrying fetch; `0` for a request that must not be repeated
+   * after a failure (`csrfFetch` still sends once more a request the server refused as anonymous: it did not run)
    * @throws Err.SchemaForbiddenError on `FORBIDDEN`
    * @throws Err.SchemaServerTooOldError when the server's validation rejects a schema operation or `verbose`
    * @throws Err.GraphQLError on any other GraphQL error
