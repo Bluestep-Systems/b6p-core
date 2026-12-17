@@ -1013,7 +1013,7 @@ export class FakeGateway {
     }
     const ofRepo = this.rollouts.filter((r) => r.repo === route.name);
     if (route.id === undefined) {
-      sendJson(res, 200, { rollouts: ofRepo });
+      sendJson(res, 200, { rollouts: ofRepo.map(rolloutOnTheWire) });
       return;
     }
     const found = ofRepo.find((r) => r.id === route.id);
@@ -1022,7 +1022,7 @@ export class FakeGateway {
       return;
     }
     if (!route.retry) {
-      sendJson(res, 200, found);
+      sendJson(res, 200, rolloutOnTheWire(found));
       return;
     }
     if (found.stage !== "BEHIND") {
@@ -1050,7 +1050,7 @@ export class FakeGateway {
       counts[key] = key === "total" ? found.consumers.length : found.consumers.filter((c) => c.status === key).length;
     }
     found.counts = counts;
-    sendJson(res, 202, found);
+    sendJson(res, 202, rolloutOnTheWire(found));
   }
 
   private find(name: string): GatewayMarketplaceRepo | undefined {
@@ -1812,6 +1812,20 @@ function readBody(req: http.IncomingMessage): Promise<string> {
     req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
+}
+
+/**
+ * A rollout as the gateway sends it: the public `pusher` union becomes `pusherKind` plus `pusher` (a person's
+ * `{ classid, seqnum }`, or null for a rollout the gateway recorded after a crash). A fixture whose `pusher` names no
+ * kind is a person's.
+ * @lastreviewed null
+ */
+function rolloutOnTheWire(rollout: GatewayRollout): object {
+  if (rollout.pusher.kind === "crash-recovery") {
+    return { ...rollout, pusherKind: "crash-recovery", pusher: null };
+  }
+  const { classid, seqnum } = rollout.pusher;
+  return { ...rollout, pusherKind: "global-user", pusher: { classid, seqnum } };
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: object): void {
