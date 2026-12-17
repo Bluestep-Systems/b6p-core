@@ -1,6 +1,6 @@
 import { AuthTypes, Gateway, Http, MimeTypes } from "../constants";
 import { Err } from "../Err";
-import { gatewayTokenProblem, redactToken, redactTokenShapes } from "../gateway/GatewayToken";
+import { redactToken, redactTokenShapes } from "../gateway/GatewayToken";
 import type { JsonValue } from "../types";
 import type { SecretsContext } from "./SecretsContext";
 import type { SecretsErrorCode } from "./SecretsTypes";
@@ -101,6 +101,29 @@ export function parseTenantOrigin(raw: string): string {
 }
 
 /**
+ * The shortest value (or line of one) {@link redactSent} looks for: shorter ones would blank unrelated text, and
+ * reveal the value by where they did.
+ * @lastreviewed null
+ */
+const MIN_SCRUBBED = 4;
+
+/**
+ * `text` with the value just sent replaced by `[value]`: the whole value, and each line of a multi-line one, when at
+ * least {@link MIN_SCRUBBED} characters long. The contract says a server message never holds a value; this does not
+ * rely on it (a parser or validator error may echo its input).
+ * @lastreviewed null
+ */
+export function redactSent(text: string, sent: string | undefined): string {
+  if (sent === undefined) {
+    return text;
+  }
+  const needles = [sent, ...sent.split(/\r\n|\r|\n/)]
+    .filter((needle) => needle.length >= MIN_SCRUBBED)
+    .sort((a, b) => b.length - a.length);
+  return needles.reduce((out, needle) => out.split(needle).join("[value]"), text);
+}
+
+/**
  * The detail of an error about `subject`, its names redacted of token shapes.
  * @lastreviewed null
  */
@@ -127,6 +150,7 @@ function detailOf(
  * @param method the request's method, which decides the scope a `SCOPE_MISSING` names when the body does not
  * @param subject the project and secret asked about
  * @param token the token that was sent, redacted from anything the server said
+ * @param sent the secret value the request carried, if any, redacted from anything the server said ({@link redactSent})
  * @lastreviewed null
  */
 export function secretsErrorFor(
@@ -135,7 +159,8 @@ export function secretsErrorFor(
   what: string,
   method: string,
   subject: SecretsSubject = {},
-  token?: string
+  token?: string,
+  sent?: string
 ): Err.SecretsError {
   let record: Record<string, unknown> = {};
   try {
@@ -150,7 +175,7 @@ export function secretsErrorFor(
     typeof record.code === "string" && KNOWN_CODES.has(record.code) ? (record.code as SecretsErrorCode) : null;
   const serverSaid =
     typeof record.error === "string"
-      ? redactTokenShapes(redactToken(record.error, token))
+      ? redactTokenShapes(redactToken(redactSent(record.error, sent), token))
           .replace(/[\u0000-\u001f\u007f]+/g, " ")
           .trim()
           .slice(0, MAX_SERVER_MESSAGE)
@@ -230,13 +255,14 @@ function urlOn(origin: string, path: string): URL {
 /**
  * The HTTP client of the tenant's `/api/v1/secrets` surface (the token lane).
  *
- * Every request carries the stored platform token as `Authorization: Bearer`, read without prompting on each request
- * ({@link SecretsContext.secretsToken}); it never goes through `SessionManager` or its cookie, whose session carries
- * no scopes. The token is sent only to the origin the caller named, over https or loopback http
+ * Every request carries the secrets-only token as `Authorization: Bearer`, read without prompting on each request
+ * ({@link SecretsContext.secretsTokenStore}); never the platform token, and never through `SessionManager` or its
+ * cookie, whose session carries no scopes. The token is sent only to the origin the caller named, over https or loopback http
  * ({@link parseTenantOrigin}), and a request path that resolves elsewhere is refused unsent. A redirect is never
  * followed (`redirect-refused`): the place it names never sees the token. Requests run one at a time, in call order.
  *
- * Values pass through: nothing is cached, and no request or answer body reaches a log line or an error. The debug log
+ * Values pass through: nothing is cached, and no request or answer body reaches a log line or an error; the value a
+ * request sent is scrubbed from the server's error text ({@link redactSent}). The debug log
  * records method, path (redacted of token shapes) and status only.
  * @lastreviewed null
  */
@@ -260,6 +286,7 @@ export class SecretsClient {
    * @param path an absolute path on the tenant origin, already encoded
    * @param body a JSON body; may hold a value, so it is never logged or quoted
    * @param subject the project and secret asked about, for the error's detail
+   * @param sent the secret value `body` carries, if any, scrubbed from any error text
    * @throws {Err.SecretsError} a subclass naming what went wrong
    * @lastreviewed null
    */
@@ -268,12 +295,13 @@ export class SecretsClient {
     method: string,
     path: string,
     body?: JsonValue,
-    subject: SecretsSubject = {}
+    subject: SecretsSubject = {},
+    sent?: string
   ): Promise<JsonValue | undefined> {
     // Checked before queuing, so a refused origin fails at once and never waits behind other requests.
     const origin = parseTenantOrigin(tenant);
     const url = urlOn(origin, path);
-    return this.sequence(() => this.send(url, method, body, subject));
+    return this.sequence(() => this.send(url, method, body, subject, sent));
   }
 
   // One request at a time, in call order; a failure does not stop the ones after it.
@@ -290,7 +318,8 @@ export class SecretsClient {
     url: URL,
     method: string,
     body: JsonValue | undefined,
-    subject: SecretsSubject
+    subject: SecretsSubject,
+    sent: string | undefined
   ): Promise<JsonValue | undefined> {
     const token = await this.readToken(subject);
     // The path carries caller input (project and secret names), which may be a pasted secret: redacted.
@@ -318,7 +347,7 @@ export class SecretsClient {
       } catch (error) {
         const why = controller.signal.aborted
           ? `no answer within ${this.timeoutMs} ms`
-          : `the request failed (${redactTokenShapes(error instanceof Error ? error.message : String(error), token)})`;
+          : `the request failed (${redactTokenShapes(redactSent(error instanceof Error ? error.message : String(error), sent), token)})`;
         throw new Err.SecretsUnavailableError(
           `${what}: the tenant could not be reached: ${why}.`,
           detailOf(subject, null, null)
@@ -344,7 +373,7 @@ export class SecretsClient {
       );
     }
     if (!response.ok) {
-      throw secretsErrorFor(response.status, text ?? "", what, method, subject, token);
+      throw secretsErrorFor(response.status, text ?? "", what, method, subject, token, sent);
     }
     if (text === null) {
       throw new Err.SecretsUnavailableError(
@@ -367,21 +396,13 @@ export class SecretsClient {
     }
   }
 
-  // The stored token, or the typed refusal before anything is sent. The reason never quotes the value.
+  // The secrets-only token, or the typed refusal before anything is sent. Never the platform token in its place.
   private async readToken(subject: SecretsSubject): Promise<string> {
-    const token = await this.ctx.secretsToken.token();
+    const token = await this.ctx.secretsTokenStore.token();
     if (token === undefined || token.length === 0) {
       throw new Err.SecretsAuthError(
-        "No platform access token is stored; tenant secrets take one on every request. Nothing was sent.",
-        "token-missing",
-        detailOf(subject, null, null)
-      );
-    }
-    const problem = gatewayTokenProblem(token);
-    if (problem) {
-      throw new Err.SecretsAuthError(
-        `The stored platform access token is not usable: ${problem}. Nothing was sent.`,
-        "token-malformed",
+        "No secrets token is stored; tenant secrets take that token, never the platform token. Nothing was sent.",
+        "secrets-token-missing",
         detailOf(subject, null, null)
       );
     }

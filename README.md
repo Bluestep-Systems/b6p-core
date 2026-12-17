@@ -133,8 +133,13 @@ credential helper, so plain `git fetch`, `pull` and `push` use the stored token;
 
 `core.secrets` ([`SecretsService`](src/secrets/SecretsService.ts)) — tenant secrets over a tenant's
 `/api/v1/secrets`. Every method takes the tenant's URL first (only its origin is used: https, or http on loopback) and
-sends the stored platform token as `Authorization: Bearer` on that request, never the session cookie, so the tenant
-checks the token's `secrets:read` (reads) or `secrets:write` (changes) scope on every call, `mcp` tokens included. A
+sends the **secrets token** as `Authorization: Bearer` on that request, never the session cookie, so the tenant
+checks its `secrets:read` (reads) or `secrets:write` (changes) scope on every call. The secrets token is a second stored
+token, holding only those scopes, kept apart from the platform token: the platform token is never sent here, and the
+gateway, `mcpHeaders` and git's credential helper never send the secrets token, so nothing holding the everyday token
+can read secrets. `setToken(token)` stores it (refusing anything that is not a platform token, and the platform token
+itself), `tokenStatus()` says whether one is stored (prefix and time, never the value), `forgetToken()` drops it, and
+`clearAll` forgets it too. A
 secret is addressed as `{ project, name }`; `parseSecretRef("KEY")` is `default/KEY`, `parseSecretRef("payments/KEY")`
 names another project. Values pass through: nothing is cached or logged, and core never reads stdin.
 
@@ -152,10 +157,11 @@ What it throws, all `Err.SecretsError` (each carries `status`, `code`, `project`
 token shapes): `SecretsNotEnabledError`, `SecretsNotFoundError`, `SecretsNotSetError` (a secret copied with an org but
 never set here), `SecretsForbiddenError`, `SecretsScopeMissingError` (`scope`), `SecretsKeyMissingError`,
 `SecretsInvalidError`, `SecretsConflictError`, `SecretsTooLargeError`, from the contract's codes;
-`SecretsAuthError` (`reason`: `token-missing` and `token-malformed` send nothing, `token-invalid` is a 401);
+`SecretsAuthError` (`reason`: `secrets-token-missing` sends nothing, `token-invalid` is a 401);
 `SecretsArgumentError` (refused before sending, never quoting the input); `SecretsConfigError` (an origin the token
 must not go to); `SecretsUnavailableError`; and `SecretsUnexpectedResponseError` (`redirect-refused`, never followed;
-`off-contract`; `unknown-refusal`, as a server that predates tenant secrets answers). `FakeSecretsTenant` is an
+`off-contract`; `unknown-refusal`, as a server that predates tenant secrets answers). Server error text is quoted
+scrubbed of token shapes and of the value the request sent (`redactSent`). `FakeSecretsTenant` is an
 in-process double of the contract for consumers' specs.
 
 `core` itself — cross-cutting state that is not specific to any one subsystem:

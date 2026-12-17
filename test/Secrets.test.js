@@ -15,9 +15,11 @@ const {
   B6PCore,
   DEFAULT_SECRET_PROJECT,
   Err,
+  FakeGateway,
   FakeSecretsTenant,
   Gateway,
   MockFileSystem,
+  PersistedSecretsTokenStore,
   SecretsService,
   parseSecretRef,
   parseTenantOrigin,
@@ -65,7 +67,14 @@ function makeService(opts = {}) {
     prompt: null,
     progress: null,
     isDebugMode: () => false,
-    secretsToken: { token: async () => token },
+    secretsTokenStore: {
+      token: async () => token,
+      store: async () => {
+        throw new Error("not in this spec");
+      },
+      status: async () => ({ present: token !== undefined, prefix: null, storedAt: null }),
+      forget: async () => token !== undefined,
+    },
     fetchFn: (u, init) => {
       fetches.push({ url: String(u), init });
       return baseFetch(u, init);
@@ -158,15 +167,11 @@ test("a redirect is refused and not followed: the place it names never sees the 
   }
 });
 
-test("no stored token: token-missing, nothing sent; a malformed one: token-malformed, nothing sent", async () => {
+test("no secrets token: secrets-token-missing, nothing sent", async () => {
   await withTenant(async (fake) => {
     const missing = makeService({ token: undefined });
     const a = await rejectsWith(missing.service.listProjects(fake.url), Err.SecretsAuthError);
-    assert.strictEqual(a.reason, "token-missing");
-    const malformed = makeService({ token: "not-a-token with spaces" });
-    const b = await rejectsWith(malformed.service.listProjects(fake.url), Err.SecretsAuthError);
-    assert.strictEqual(b.reason, "token-malformed");
-    assert.ok(!b.message.includes("not-a-token"));
+    assert.strictEqual(a.reason, "secrets-token-missing");
     assert.strictEqual(fake.requests.length, 0);
   });
 });
@@ -332,6 +337,47 @@ test("a server message is quoted redacted: an echoed token or token shape never 
   });
 });
 
+test("the value just sent is scrubbed from the server's error text (whole, and line by line)", async () => {
+  await withTenant(async (fake) => {
+    const { service } = makeService();
+    const multi = `${VALUE}\nline-two-of-VALUE`;
+    fake.failures.push({
+      status: 400,
+      body: JSON.stringify({ error: `Unrecognized token '${VALUE}' near 'line-two-of-VALUE'`, status: 400, code: "INVALID" }),
+    });
+    const error = await rejectsWith(
+      service.set(fake.url, { project: "default", name: "K" }, { value: multi }),
+      Err.SecretsInvalidError
+    );
+    assert.ok(!error.message.includes(VALUE), error.message);
+    assert.ok(!error.message.includes("line-two-of-VALUE"), error.message);
+    assert.ok(error.message.includes("[value]"));
+    fake.failures.push({ status: 500, body: JSON.stringify({ error: `value ${VALUE_2} rejected`, status: 500 }) });
+    const server = await rejectsWith(
+      service.set(fake.url, { project: "default", name: "K" }, { value: new TextEncoder().encode(VALUE_2) }),
+      Err.SecretsUnavailableError
+    );
+    assert.ok(!server.message.includes(VALUE_2));
+  });
+});
+
+test("principal ids '.', '..', or holding '/' or '\\' are refused unsent; others are encoded as one path segment", async () => {
+  await withTenant(async (fake) => {
+    const { service } = makeService();
+    for (const id of [".", "..", "a/b", "../x", "a\\b"]) {
+      await rejectsWith(service.removeGrant(fake.url, "default", "user", id), Err.SecretsArgumentError);
+      await rejectsWith(
+        service.setGrant(fake.url, "default", { principalType: "user", principalId: id, access: "read" }),
+        Err.SecretsArgumentError
+      );
+    }
+    assert.strictEqual(fake.requests.length, 0);
+    await service.setGrant(fake.url, "default", { principalType: "group", principalId: "a.b ?#%", access: "read" });
+    await service.removeGrant(fake.url, "default", "group", "a.b ?#%");
+    assert.strictEqual(fake.requests.at(-1).path, "/api/v1/secrets/projects/default/grants/group/a.b%20%3F%23%25");
+  });
+});
+
 // ── Names and references ────────────────────────────────────────────────
 
 test("a bare name means the default project; PROJECT/NAME names another", async () => {
@@ -449,11 +495,11 @@ test("set sends the value, valueReadable and allowedHosts; bytes are UTF-8; meta
 test("grants: list, set and remove; the principal id is path-encoded", async () => {
   await withTenant(async (fake) => {
     const { service } = makeService();
-    await service.setGrant(fake.url, "default", { principalType: "script", principalId: "120190___4/x", access: "read" });
+    await service.setGrant(fake.url, "default", { principalType: "script", principalId: "120190___4:x", access: "read" });
     const grants = await service.listGrants(fake.url, "default");
-    assert.ok(grants.some((g) => g.principalType === "script" && g.principalId === "120190___4/x"));
-    await service.removeGrant(fake.url, "default", "script", "120190___4/x");
-    assert.strictEqual(fake.requests.at(-1).path, "/api/v1/secrets/projects/default/grants/script/120190___4%2Fx");
+    assert.ok(grants.some((g) => g.principalType === "script" && g.principalId === "120190___4:x"));
+    await service.removeGrant(fake.url, "default", "script", "120190___4:x");
+    assert.strictEqual(fake.requests.at(-1).path, "/api/v1/secrets/projects/default/grants/script/120190___4%3Ax");
     assert.ok(!(await service.listGrants(fake.url, "default")).some((g) => g.principalType === "script"));
     await rejectsWith(
       service.setGrant(fake.url, "default", { principalType: "robot", principalId: "x", access: "read" }),
@@ -466,9 +512,14 @@ test("grants: list, set and remove; the principal id is path-encoded", async () 
 
 let promptCalls = 0;
 
-function makeProviders(token) {
+// The everyday platform token, stored under bearerAuth; never sent to /api/v1/secrets.
+const MAIN_TOKEN = "b6p_g_main0123456789abcdef0123456789abcdef01234567";
+
+function makeProviders(mainToken, secretsToken) {
   const pub = {};
-  const secrets = token === undefined ? {} : { bearerAuth: JSON.stringify({ scheme: "bearer", token }) };
+  const secrets = {};
+  if (mainToken !== undefined) secrets.bearerAuth = JSON.stringify({ scheme: "bearer", token: mainToken });
+  if (secretsToken !== undefined) secrets.secretsToken = JSON.stringify({ token: secretsToken, storedAt: null });
   const persistence = {
     get: async (k) => pub[k],
     set: async (k, v) => {
@@ -501,23 +552,30 @@ function makeProviders(token) {
     error: () => {},
   };
   return {
-    fs: new MockFileSystem(),
-    persistence,
-    prompt,
-    logger: makeLogger(),
-    progress: { withProgress: async (tasks) => Promise.all(tasks.map((t) => t.execute())) },
+    providers: {
+      fs: new MockFileSystem(),
+      persistence,
+      prompt,
+      logger: makeLogger(),
+      progress: { withProgress: async (tasks) => Promise.all(tasks.map((t) => t.execute())) },
+    },
+    secrets,
   };
 }
 
-test("core.secrets sends the token BearerAuthProvider stores, without prompting or a session", async () => {
+test("core.secrets sends only the secrets token, never the platform token, without prompting or a session", async () => {
   await withTenant(async (fake) => {
     promptCalls = 0;
+    fake.grantToken(MAIN_TOKEN, [Gateway.Scopes.MCP, ...READ_WRITE]);
     fake.putSecret("default", "K", VALUE);
-    const core = new B6PCore(makeProviders(TOKEN));
+    const core = new B6PCore(makeProviders(MAIN_TOKEN, TOKEN).providers);
     try {
       assert.strictEqual(await core.secrets.getValue(fake.url, parseSecretRef("K")), VALUE);
-      assert.strictEqual(fake.requests[0].authorization, `Bearer ${TOKEN}`);
-      assert.strictEqual(fake.requests[0].cookie, undefined);
+      await core.secrets.list(fake.url);
+      for (const request of fake.requests) {
+        assert.strictEqual(request.authorization, `Bearer ${TOKEN}`);
+        assert.strictEqual(request.cookie, undefined);
+      }
       assert.strictEqual(promptCalls, 0);
     } finally {
       core.dispose();
@@ -525,19 +583,82 @@ test("core.secrets sends the token BearerAuthProvider stores, without prompting 
   });
 });
 
-test("core.secrets with no stored token fails token-missing without prompting or sending", async () => {
+test("core.secrets with only the platform token stored fails secrets-token-missing, sending nothing", async () => {
   await withTenant(async (fake) => {
     promptCalls = 0;
-    const core = new B6PCore(makeProviders(undefined));
+    fake.grantToken(MAIN_TOKEN, [Gateway.Scopes.MCP, ...READ_WRITE]);
+    const core = new B6PCore(makeProviders(MAIN_TOKEN, undefined).providers);
     try {
       const error = await rejectsWith(core.secrets.listProjects(fake.url), Err.SecretsAuthError);
-      assert.strictEqual(error.reason, "token-missing");
+      assert.strictEqual(error.reason, "secrets-token-missing");
       assert.strictEqual(fake.requests.length, 0);
       assert.strictEqual(promptCalls, 0);
     } finally {
       core.dispose();
     }
   });
+});
+
+test("the secrets token never reaches the gateway, the MCP headers helper or git's credential helper", async () => {
+  const gateway = await FakeGateway.start();
+  gateway.grantToken(MAIN_TOKEN, [Gateway.Scopes.KB_READ]);
+  gateway.grantToken(TOKEN, [Gateway.Scopes.KB_READ]);
+  const core = new B6PCore(makeProviders(MAIN_TOKEN, TOKEN).providers);
+  try {
+    // git's helper, on the default gateway host: it answers the platform token, never the secrets token.
+    const gitAnswer = await core.gitCredential.answer("get", "protocol=https\nhost=gateway.bluestep.net\n\n");
+    assert.ok(gitAnswer.includes(MAIN_TOKEN), "git's helper answers the platform token");
+    assert.ok(!gitAnswer.includes(TOKEN), "git's helper never answers the secrets token");
+    await core.setConfig("gatewayUrl", gateway.url);
+    await core.gateway.client.getJson(Gateway.Paths.KNOWLEDGE_BASES);
+    assert.ok(gateway.requests.length > 0);
+    for (const request of gateway.requests) {
+      assert.strictEqual(request.authorization, `Bearer ${MAIN_TOKEN}`);
+    }
+    const headers = await core.gateway.mcpHeaders();
+    assert.strictEqual(headers.Authorization, `Bearer ${MAIN_TOKEN}`);
+  } finally {
+    core.dispose();
+    await gateway.stop();
+  }
+});
+
+test("setToken validates and stores apart from the platform token; status never shows it; clearAll forgets it", async () => {
+  const { providers, secrets } = makeProviders(MAIN_TOKEN, undefined);
+  const core = new B6PCore(providers);
+  try {
+    assert.deepStrictEqual(await core.secrets.tokenStatus(), { present: false, prefix: null, storedAt: null });
+    const same = await rejectsWith(core.secrets.setToken(MAIN_TOKEN), Err.SecretsArgumentError);
+    assert.ok(!same.message.includes(MAIN_TOKEN));
+    const bad = await rejectsWith(core.secrets.setToken(`${VALUE} pasted`), Err.SecretsArgumentError);
+    assert.ok(!bad.message.includes(VALUE));
+    assert.strictEqual(secrets.secretsToken, undefined);
+    await core.secrets.setToken(TOKEN);
+    assert.ok(secrets.secretsToken.includes(TOKEN));
+    assert.ok(secrets.bearerAuth.includes(MAIN_TOKEN) && !secrets.bearerAuth.includes(TOKEN), "the platform token is untouched");
+    const status = await core.secrets.tokenStatus();
+    assert.strictEqual(status.present, true);
+    assert.strictEqual(status.prefix, "b6p_t_");
+    assert.ok(!JSON.stringify(status).includes(TOKEN));
+    assert.strictEqual(await core.secrets.forgetToken(), true);
+    assert.strictEqual(await core.secrets.forgetToken(), false);
+    assert.ok(secrets.bearerAuth.includes(MAIN_TOKEN), "forgetting the secrets token keeps the platform token");
+    await core.secrets.setToken(TOKEN);
+    await core.clearAll();
+    assert.strictEqual(secrets.secretsToken, undefined);
+  } finally {
+    core.dispose();
+  }
+});
+
+test("a malformed stored secrets token reads as absent", async () => {
+  const { providers, secrets } = makeProviders(undefined, undefined);
+  secrets.secretsToken = JSON.stringify({ token: "not a token" });
+  const store = new PersistedSecretsTokenStore(providers.persistence);
+  assert.strictEqual(await store.token(), undefined);
+  assert.strictEqual((await store.status()).present, false);
+  secrets.secretsToken = "{not json";
+  assert.strictEqual(await store.token(), undefined);
 });
 
 test("Gateway.Scopes.KNOWN lists secrets:read and secrets:write (a device sign-in approving them is on contract)", () => {
@@ -559,7 +680,7 @@ test("Gateway.Scopes.KNOWN lists secrets:read and secrets:write (a device sign-i
   }
 
   // Last: across every request, error and log line above, no token and no value appeared.
-  const secrets = [TOKEN, OTHER_TOKEN, VALUE, VALUE_2];
+  const secrets = [TOKEN, OTHER_TOKEN, MAIN_TOKEN, VALUE, VALUE_2, "line-two-of-VALUE"];
   const leaks = [...thrownMessages, ...logLines].filter((line) => secrets.some((s) => line.includes(s)));
   if (thrownMessages.length === 0 || logLines.length === 0 || leaks.length > 0) {
     failures++;

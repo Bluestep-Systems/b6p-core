@@ -2117,15 +2117,15 @@ export namespace Err {
   }
 
   /**
-   * No usable stored token (`token-missing`, `token-malformed`; nothing was sent), or the tenant did not accept it
-   * (`token-invalid`, a 401).
+   * No secrets-only token is stored (`secrets-token-missing`; nothing was sent), or the tenant did not accept it
+   * (`token-invalid`, a 401). The platform token is never used in its place.
    * @lastreviewed null
    */
   export class SecretsAuthError extends SecretsError {
     constructor(
       message: string,
       /** Why. @lastreviewed null */
-      public readonly reason: "token-missing" | "token-malformed" | "token-invalid",
+      public readonly reason: "secrets-token-missing" | "token-invalid",
       detail: SecretsErrorDetail = {}
     ) {
       super(message, detail);

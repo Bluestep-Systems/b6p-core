@@ -116,9 +116,11 @@ export type { SchemaGenerateOptions, SchemaTestOptions, SchemaTestThenApplyResul
 
 // ─── Tenant secrets ──────────────────────────────────────────────────
 export { SecretsService, isSecretName, parseSecretRef } from "./secrets/SecretsService";
-export { SecretsClient, SecretsScopes, parseTenantOrigin, secretsErrorFor } from "./secrets/SecretsClient";
+export { SecretsClient, SecretsScopes, parseTenantOrigin, redactSent, secretsErrorFor } from "./secrets/SecretsClient";
 export type { SecretsClientOptions, SecretsSubject } from "./secrets/SecretsClient";
 export type { SecretsContext, SecretsFetch } from "./secrets/SecretsContext";
+export { PersistedSecretsTokenStore, SECRETS_TOKEN_KEY } from "./secrets/SecretsTokenStore";
+export type { SecretsTokenStatus, SecretsTokenStore } from "./secrets/SecretsTokenStore";
 export { DEFAULT_SECRET_PROJECT } from "./secrets/SecretsTypes";
 export type {
   ResolvedSecret,

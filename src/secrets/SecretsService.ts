@@ -4,6 +4,7 @@ import { redactTokenShapes } from "../gateway/GatewayToken";
 import type { JsonObject, JsonValue } from "../types";
 import { SecretsClient, type SecretsClientOptions, type SecretsSubject } from "./SecretsClient";
 import type { SecretsContext } from "./SecretsContext";
+import type { SecretsTokenStatus } from "./SecretsTokenStore";
 import {
   DEFAULT_SECRET_PROJECT,
   type ResolvedSecret,
@@ -212,7 +213,8 @@ function parseList<T>(
 
 /**
  * Refuse a principal type or id this client will not send. The id is opaque but goes into a path: it must be
- * non-empty text without control characters. Neither is quoted.
+ * non-empty text without control characters, and neither `.` nor `..` nor holding `/`, so it can never act as a URL
+ * path step (`new URL` would resolve a dot segment away). Neither is quoted.
  * @lastreviewed null
  */
 function requirePrincipal(type: SecretPrincipalType, id: string): void {
@@ -224,15 +226,36 @@ function requirePrincipal(type: SecretPrincipalType, id: string): void {
       `The principal id is empty, longer than ${MAX_PRINCIPAL_ID} characters or holds a control character; nothing was sent.`
     );
   }
+  if (id === "." || id === ".." || id.includes("/") || id.includes("\\")) {
+    throw new Err.SecretsArgumentError(
+      'The principal id is "." or "..", or holds "/" or "\\", so it would act as a URL path step; nothing was sent.'
+    );
+  }
+}
+
+/**
+ * One URL path segment, percent-encoded. Never a dot segment: names cannot start with `.`
+ * ({@link isSecretName}) and principal ids `.` and `..` are refused (`requirePrincipal`). Dots stay unencoded, since
+ * a server firewall (Spring Security's, for one) refuses an encoded period.
+ * @lastreviewed null
+ */
+function segment(value: string): string {
+  const encoded = encodeURIComponent(value);
+  if (encoded === "." || encoded === "..") {
+    throw new Err.SecretsArgumentError("A path segment would be a dot segment; nothing was sent.");
+  }
+  return encoded;
 }
 
 /**
  * Tenant secrets (`core.secrets`): a tenant's secrets projects, the secrets in them and their grants, over the
  * tenant's `/api/v1/secrets` surface.
  *
- * Every method takes the tenant's URL first (only its origin is used) and sends the stored platform token as
+ * Every method takes the tenant's URL first (only its origin is used) and sends the secrets-only token as
  * `Authorization: Bearer` on that request ({@link SecretsClient}), so the tenant checks the token's `secrets:read`
- * (reads) or `secrets:write` (changes) scope on each call, whatever else the token holds. Access within the tenant is
+ * (reads) or `secrets:write` (changes) scope on each call. That token is stored apart from the platform token
+ * ({@link setToken}, {@link tokenStatus}, {@link forgetToken}), and the platform token is never sent here: nothing
+ * that holds the everyday token (the gateway, an MCP client, git) can read secrets with it. Access within the tenant is
  * by grants, per project: `read`, `write` and `admin`, independent of each other.
  *
  * Values pass through: core never caches, logs or quotes one, and never reads stdin; the consumer hands a value to
@@ -243,8 +266,38 @@ function requirePrincipal(type: SecretPrincipalType, id: string): void {
 export class SecretsService {
   private readonly client: SecretsClient;
 
-  constructor(ctx: SecretsContext, options: SecretsClientOptions = {}) {
+  constructor(
+    private readonly ctx: SecretsContext,
+    options: SecretsClientOptions = {}
+  ) {
     this.client = new SecretsClient(ctx, options);
+  }
+
+  /**
+   * Store the secrets-only token, replacing any earlier one. It must be a platform token (`b6p_g_`, `b6p_t_`,
+   * `b6pt_`) and must not be the stored platform token. Its scopes are not checked here (no request is made): a
+   * token without `secrets:read` / `secrets:write` is refused by the tenant (`SCOPE_MISSING`).
+   * @throws {Err.SecretsArgumentError} when it is not a platform token or is the platform token; never quoting it
+   * @lastreviewed null
+   */
+  setToken(token: string): Promise<void> {
+    return this.ctx.secretsTokenStore.store(token);
+  }
+
+  /**
+   * Whether a secrets token is stored, its prefix and when it was stored; never the value.
+   * @lastreviewed null
+   */
+  tokenStatus(): Promise<SecretsTokenStatus> {
+    return this.ctx.secretsTokenStore.status();
+  }
+
+  /**
+   * Forget the stored secrets token. Returns whether one was stored.
+   * @lastreviewed null
+   */
+  forgetToken(): Promise<boolean> {
+    return this.ctx.secretsTokenStore.forget();
   }
 
   /**
@@ -284,7 +337,7 @@ export class SecretsService {
    */
   async removeProject(tenant: string, project: string): Promise<void> {
     const name = requireName(project, "The project name");
-    await this.client.request(tenant, Http.Methods.DELETE, `${BASE}/${name}`, undefined, { project: name });
+    await this.client.request(tenant, Http.Methods.DELETE, `${BASE}/${segment(name)}`, undefined, { project: name });
   }
 
   /**
@@ -295,7 +348,13 @@ export class SecretsService {
   async list(tenant: string, project: string = DEFAULT_SECRET_PROJECT): Promise<SecretMetadata[]> {
     const name = requireName(project, "The project name");
     const subject = { project: name };
-    const answer = await this.client.request(tenant, Http.Methods.GET, `${BASE}/${name}/secrets`, undefined, subject);
+    const answer = await this.client.request(
+      tenant,
+      Http.Methods.GET,
+      `${BASE}/${segment(name)}/secrets`,
+      undefined,
+      subject
+    );
     return parseList(answer, parseMetadata, "the secret list", subject);
   }
 
@@ -319,8 +378,9 @@ export class SecretsService {
   async set(tenant: string, address: SecretAddress, request: SecretSetRequest): Promise<SecretMetadata> {
     const subject = this.subjectOf(address);
     const body: JsonObject = {};
-    if (request.value !== undefined) {
-      body.value = valueText(request.value, subject);
+    const sent = request.value === undefined ? undefined : valueText(request.value, subject);
+    if (sent !== undefined) {
+      body.value = sent;
     }
     if (request.valueReadable !== undefined) {
       body.valueReadable = request.valueReadable;
@@ -334,7 +394,7 @@ export class SecretsService {
       }
       body.allowedHosts = [...request.allowedHosts];
     }
-    const answer = await this.client.request(tenant, Http.Methods.PUT, this.secretPath(subject), body, subject);
+    const answer = await this.client.request(tenant, Http.Methods.PUT, this.secretPath(subject), body, subject, sent);
     const metadata = parseMetadata(answer);
     if (metadata === null) {
       throw offContract("the secret write", subject);
@@ -408,7 +468,13 @@ export class SecretsService {
   async listGrants(tenant: string, project: string): Promise<SecretGrant[]> {
     const name = requireName(project, "The project name");
     const subject = { project: name };
-    const answer = await this.client.request(tenant, Http.Methods.GET, `${BASE}/${name}/grants`, undefined, subject);
+    const answer = await this.client.request(
+      tenant,
+      Http.Methods.GET,
+      `${BASE}/${segment(name)}/grants`,
+      undefined,
+      subject
+    );
     return parseList(answer, parseGrant, "the grant list", subject);
   }
 
@@ -432,7 +498,7 @@ export class SecretsService {
       principalId: grant.principalId,
       access: grant.access,
     };
-    await this.client.request(tenant, Http.Methods.PUT, `${BASE}/${name}/grants`, body, { project: name });
+    await this.client.request(tenant, Http.Methods.PUT, `${BASE}/${segment(name)}/grants`, body, { project: name });
   }
 
   /**
@@ -451,7 +517,7 @@ export class SecretsService {
     await this.client.request(
       tenant,
       Http.Methods.DELETE,
-      `${BASE}/${name}/grants/${principalType}/${encodeURIComponent(principalId)}`,
+      `${BASE}/${segment(name)}/grants/${segment(principalType)}/${segment(principalId)}`,
       undefined,
       { project: name }
     );
@@ -466,6 +532,6 @@ export class SecretsService {
   }
 
   private secretPath(subject: Required<SecretsSubject>): string {
-    return `${BASE}/${subject.project}/secrets/${subject.name}`;
+    return `${BASE}/${segment(subject.project)}/secrets/${segment(subject.name)}`;
   }
 }

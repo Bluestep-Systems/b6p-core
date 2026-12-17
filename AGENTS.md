@@ -49,7 +49,7 @@ are load-bearing rather than stylistic — each records something this repo undi
   base interface is the top object type, so `T extends AuthParams` would constrain nothing and
   `AuthProvider<string>` would type-check. Do not "simplify" it to an empty marker; if you change
   this or the rule above, re-check the other.
-- **One stored platform token, three uses.** Its prefix is one of `Gateway.TOKEN_PREFIXES` (`b6p_g_`, `b6p_t_`,
+- **One stored platform token, two uses; and one secrets-only token.** Its prefix is one of `Gateway.TOKEN_PREFIXES` (`b6p_g_`, `b6p_t_`,
   legacy `b6pt_`); `b6p_o_` is reserved (`RESERVED_TOKEN_PREFIXES`) and never accepted. Every redaction and every
   "looks like a pasted secret" refusal goes through `redactTokenShapes` / `containsTokenShape` over all four
   (`SECRET_PREFIXES`), in any letter case: never test for one prefix by hand. On the web origin it is a bootstrap, not a per-request
@@ -59,18 +59,25 @@ are load-bearing rather than stylistic — each records something this repo undi
   session: `GatewayClient` reads it through `BearerAuthProvider.storedToken()` (never prompts), not
   `authHeaderValue()`, and never through `SessionManager`. The gateway sends it only to its
   configured origin (https, or http on loopback), and it never appears in a message or log line.
-  Third, on a tenant origin's `/api/v1/secrets` (`core.secrets`) it is again sent on every request, not the session
-  cookie (ruling: bearer on secrets calls), so the tenant checks `secrets:read` / `secrets:write` on each call even
-  for an `mcp` token: `SecretsClient` reads it through the same `storedToken()` (never prompting, never
-  `authHeaderValue()`, never `SessionManager`), sends it only to the tenant origin the caller named (https, or http on
-  loopback), never follows a redirect, and runs requests one at a time.
+  The platform token is never sent to a tenant's `/api/v1/secrets`: that surface takes the **secrets-only token**
+  (Brendan's ruling on review Finding 2), the one other stored token there is, under its own secret key
+  (`SECRETS_TOKEN_KEY`, `secretsToken`, never inside `bearerAuth`). It holds only `secrets:read` / `secrets:write`, so
+  nothing that holds the everyday token (the gateway, an MCP client through `mcpHeaders`, git through the credential
+  helper) can read vendor keys. `core.secrets` alone reads and writes it, through `SecretsTokenStore`
+  (`PersistedSecretsTokenStore`: written under its key's lock and read back; `setToken` refuses a non-platform shape
+  and the stored platform token itself; `tokenStatus` never returns the value; `clearAll` forgets it), and never sees
+  the platform token. `GatewayClient`, `mcpHeaders`, `GitCredentialService` and `SessionManager` never read it.
+  `SecretsClient` sends it as the bearer on every request (ruling: bearer on secrets calls), never prompting, never
+  through `SessionManager`, only to the tenant origin the caller named (https, or http on loopback), never through a
+  redirect, one request at a time; none stored is `SecretsAuthError` `secrets-token-missing`, never a fallback to the
+  platform token.
   The gateway side writes it in two places only: `core.gateway.tokens.rotate()` of the stored token
   puts the replacement in place through `GatewayTokenStore` →
   `BearerAuthProvider.replaceStoredToken(expected, next, minted)`, which refuses unless the stored token is
   still `expected`; and `core.gateway.signIn` stores a device sign-in's token (`storeSignIn`) and forgets it on
   sign-out (`forget(expected)`) through `GatewaySignInStore`. All three run under one lock named for the secret
   (`exclusive`: across processes only when the persistence can lock; `auth set`/`update` do not take it, so do not
-  claim more). There is never a second stored token. A device sign-in's record rides beside it
+  claim more). There is never a second stored platform token (the secrets-only token above is not one: no path but `core.secrets` reads it). A device sign-in's record rides beside it
   (`BearerAuthParams.signIn`); a token without one is pasted, and a malformed record is dropped, never the token. Rotation runs list + rotate + store as ONE
   `GatewayClient.sequence()` unit with one token read, so `current`, the token presented and
   `expected` agree and no queued request presents the revoked token. A minted secret that
@@ -205,13 +212,16 @@ are load-bearing rather than stylistic — each records something this repo undi
   a server hook or helper behaviour that pretends otherwise: that stays `core.script.push`. The token goes only to
   the `get` answer: never into git's argv, a config file, a log line or an error.
 - **`core.secrets` (`SecretsService`, `src/secrets/`) is tenant secrets over the tenant's `/api/v1/secrets`.**
-  `SecretsContext` extends `PlatformContext` with `secretsToken` (the same non-prompting token source as the gateway)
-  and `fetchFn`; every method takes the tenant URL first and uses only its origin (`parseTenantOrigin`). It is the
+  `SecretsContext` extends `PlatformContext` with `secretsTokenStore` (the secrets-only token; see the stored-token
+  rule above) and `fetchFn`; every method takes the tenant URL first and uses only its origin (`parseTenantOrigin`). It is the
   token lane only: never route it through `SessionManager` (its cookie carries no scopes, and the tenant refuses a
   session a token opened there). Values pass through: never cached, logged or quoted, and core never reads stdin
   (`set` takes a string or UTF-8 bytes from the consumer). A project or secret name is checked against the contract's
   form (`[A-Za-z0-9_.-]{1,128}`, no leading `.`) before anything is sent; a malformed one is refused without quoting
-  it, and names reach errors (message and `project` / `secretName`) only through `redactTokenShapes`. A bare name is
+  it, and names reach errors (message and `project` / `secretName`) only through `redactTokenShapes`. Server error
+  text is also scrubbed of the value the request sent (`redactSent`), whatever the contract promises. Path segments
+  are percent-encoded, and a principal id of `.` or `..` or holding `/` or `\` is refused, so no id is a path step
+  (dots in names stay unencoded: a server firewall refuses `%2E`). A bare name is
   `default/NAME` (`parseSecretRef`). The contract's `code` maps to `Err.Secrets*` (`NOT_ENABLED`, `NOT_FOUND`,
   `NOT_SET`, `FORBIDDEN`, `SCOPE_MISSING` with `scope`, `KEY_MISSING`, `INVALID`, `CONFLICT`, `TOO_LARGE`); a refusal
   without a known code is `SecretsUnexpectedResponseError` (`unknown-refusal`), never guessed into one. An access

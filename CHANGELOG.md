@@ -12,11 +12,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Tenant secrets (ClickUp 1k5g91bw19a): `core.secrets` (`SecretsService`) over a tenant's `/api/v1/secrets`: projects
   (`listProjects`, `createProject`, `removeProject`), secrets (`list`, `names`, `set`, `getValue`, `remove`), grants
   (`listGrants`, `setGrant`, `removeGrant`) and `resolve` (a list of `NAME` / `PROJECT/NAME` references to values, a
-  bare name meaning the `default` project). The stored platform token is sent as the bearer on every secrets request,
-  never the session cookie, only to the tenant origin named and never through a redirect, so the tenant checks the
-  token's new `secrets:read` / `secrets:write` scopes on each call. Values are never cached, logged or quoted. New
-  errors under `Err.SecretsError`; `parseSecretRef`, `parseTenantOrigin`, `isSecretName`, `secretsErrorFor`,
-  `SecretsScopes`, `DEFAULT_SECRET_PROJECT` and the `Secret*` types; `FakeSecretsTenant` for specs. Needs a web
+  bare name meaning the `default` project). Secrets use their own stored token, holding only the new
+  `secrets:read` / `secrets:write` scopes, apart from the platform token (`setToken`, `tokenStatus`, `forgetToken`;
+  `clearAll` forgets it): it is sent as the bearer on every secrets request, never the session cookie, only to the
+  tenant origin named and never through a redirect; the platform token is never sent there, and the gateway,
+  `mcpHeaders` and git's credential helper never send the secrets token. With none stored, secrets calls fail
+  `SecretsAuthError` `secrets-token-missing`. Values are never cached, logged or quoted, and a server's error text is
+  scrubbed of the value just sent. Principal ids `.`, `..` or holding `/` or `\` are refused. New errors under
+  `Err.SecretsError`; `parseSecretRef`, `parseTenantOrigin`, `isSecretName`, `secretsErrorFor`, `redactSent`,
+  `SecretsScopes`, `DEFAULT_SECRET_PROJECT`, `PersistedSecretsTokenStore`, `SECRETS_TOKEN_KEY`, the
+  `SecretsTokenStore` / `SecretsTokenStatus` types and the `Secret*` types; `FakeSecretsTenant` for specs. Needs a web
   release that serves `/api/v1/secrets`.
 - `Gateway.Scopes.SECRETS_READ` and `SECRETS_WRITE`, also in `Gateway.Scopes.KNOWN`, so a device sign-in whose
   approval includes them is on contract.

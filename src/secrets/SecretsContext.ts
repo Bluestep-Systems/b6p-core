@@ -1,5 +1,5 @@
 import type { PlatformContext } from "../PlatformContext";
-import type { GatewayTokenSource } from "../providers";
+import type { SecretsTokenStore } from "./SecretsTokenStore";
 
 /**
  * Fetch signature the secrets client calls; matches `globalThis.fetch`.
@@ -9,21 +9,23 @@ export type SecretsFetch = (url: string | URL, init?: RequestInit) => Promise<Re
 
 /**
  * The dependency bundle of the secrets subsystem ({@link SecretsService}): the shared {@link PlatformContext} plus
- * the stored platform token and the fetch the requests go through.
+ * the secrets-only token's store and the fetch the requests go through.
  *
- * The tenant's `/api/v1/secrets` surface takes the stored token as `Authorization: Bearer` on every request (the
+ * The tenant's `/api/v1/secrets` surface takes the secrets-only token as `Authorization: Bearer` on every request (the
  * token lane), so the server checks `secrets:read` / `secrets:write` on each one; a session a token opened is
- * refused there. `sessionManager` is present (it comes with {@link PlatformContext}) but this subsystem must not use
- * it: its cookie carries no scopes. It holds no `auth` and no `persistence`: the token is read through
- * {@link secretsToken}, which never prompts, and nothing is stored.
+ * refused there. That token is a second stored token, kept apart from the platform token so that nothing holding the
+ * everyday token (the gateway, an MCP client, git) can read secrets. This subsystem never sees the platform token.
+ * `sessionManager` is present (it comes with {@link PlatformContext}) but this subsystem must not use it: its cookie
+ * carries no scopes. It holds no `auth` and no raw `persistence`: the token is read through {@link secretsTokenStore},
+ * which never prompts.
  * @lastreviewed null
  */
 export interface SecretsContext extends PlatformContext {
   /**
-   * Where the stored platform token comes from, asked once per request.
+   * The secrets-only token: read once per request, and set, described and forgotten by `core.secrets`.
    * @lastreviewed null
    */
-  readonly secretsToken: GatewayTokenSource;
+  readonly secretsTokenStore: SecretsTokenStore;
   /**
    * The fetch the client sends requests through.
    * @lastreviewed null
