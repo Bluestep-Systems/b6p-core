@@ -147,7 +147,7 @@ names another project. Values pass through: nothing is cached or logged, and cor
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | `listProjects` / `createProject` / `removeProject`    | The projects the caller has a grant on (with its access); create; remove an empty one      |
 | `list` / `names`                                      | A project's secrets (metadata only: `set`, `valueReadable`, `allowedHosts`, last change)   |
-| `set`                                                 | Create or change a secret: `value` (string or UTF-8 bytes), `valueReadable`, `allowedHosts` |
+| `set`                                                 | Create or change a secret: `value` (string or UTF-8 bytes; `write`), `valueReadable` and `allowedHosts` (`admin` only) |
 | `getValue`                                            | One secret's value (audited by the tenant)                                                 |
 | `remove`                                              | Remove a secret                                                                            |
 | `resolve`                                             | The values of a list of references (`NAME` or `PROJECT/NAME`), for `b6p secret run`        |

@@ -378,6 +378,36 @@ test("principal ids '.', '..', or holding '/' or '\\' are refused unsent; others
   });
 });
 
+test("write alone sets values but changing valueReadable or allowedHosts is FORBIDDEN; admin may", async () => {
+  await withTenant(async (fake) => {
+    fake.addProject("writeonly", [{ principalType: "user", principalId: "user", access: "write" }]);
+    const { service } = makeService();
+    const address = { project: "writeonly", name: "K" };
+    await service.set(fake.url, address, { value: VALUE });
+    // Restating the current settings is no change.
+    await service.set(fake.url, address, { value: VALUE_2, valueReadable: false, allowedHosts: [] });
+    const readable = await rejectsWith(
+      service.set(fake.url, address, { valueReadable: true }),
+      Err.SecretsForbiddenError
+    );
+    assert.strictEqual(readable.code, "FORBIDDEN");
+    assert.strictEqual(readable.status, 403);
+    assert.strictEqual(readable.project, "writeonly");
+    assert.strictEqual(readable.secretName, "K");
+    await rejectsWith(service.set(fake.url, address, { allowedHosts: ["evil.example"] }), Err.SecretsForbiddenError);
+    await rejectsWith(
+      service.set(fake.url, { project: "writeonly", name: "NEW" }, { value: VALUE, valueReadable: true }),
+      Err.SecretsForbiddenError
+    );
+    const stored = fake.projects.get("writeonly").secrets.get("K");
+    assert.strictEqual(stored.valueReadable, false);
+    assert.deepStrictEqual(stored.allowedHosts, []);
+    fake.projects.get("writeonly").grants.push({ principalType: "user", principalId: "user", access: "admin" });
+    const meta = await service.set(fake.url, address, { valueReadable: true, allowedHosts: ["api.stripe.com"] });
+    assert.strictEqual(meta.valueReadable, true);
+  });
+});
+
 // ── Names and references ────────────────────────────────────────────────
 
 test("a bare name means the default project; PROJECT/NAME names another", async () => {

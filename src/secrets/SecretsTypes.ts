@@ -82,7 +82,8 @@ export interface SecretMetadata {
 
 /**
  * What {@link SecretsService.set} sends. `value` is required when the secret does not exist yet; left out, the
- * stored value stays and only the other fields change.
+ * stored value stays and only the other fields change. `write` on the project sets and clears values only: changing
+ * `valueReadable` or `allowedHosts` needs `admin` on it (or a true super user), else the tenant answers `FORBIDDEN`.
  * @lastreviewed null
  */
 export interface SecretSetRequest {
@@ -92,7 +93,15 @@ export interface SecretSetRequest {
    * @lastreviewed null
    */
   value?: string | Uint8Array;
+  /**
+   * Whether scripts may read the value (`B.secret.get`). Changing it needs `admin` on the project.
+   * @lastreviewed null
+   */
   valueReadable?: boolean;
+  /**
+   * The hosts a script may send a reference to (empty for no restriction). Changing it needs `admin` on the project.
+   * @lastreviewed null
+   */
   allowedHosts?: string[];
 }
 

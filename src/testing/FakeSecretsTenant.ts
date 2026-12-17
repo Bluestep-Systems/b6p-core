@@ -99,7 +99,9 @@ class Refusal {
  * token holds (`mcp` included): `403 SCOPE_MISSING` with `scope`. With {@link enabled} off every route answers
  * `404 NOT_ENABLED`. Access within the tenant follows the project's grants for the token's user (`principalType`
  * `user`, `principalId` the user): a project the user holds no grant on is `404 NOT_FOUND`, a level they lack
- * `403 FORBIDDEN`; a super user passes every check, and only org admins and supers create projects (the creator gets
+ * `403 FORBIDDEN`; changing a secret's `valueReadable` or `allowedHosts` (sending a value that differs from the
+ * stored one, or from the defaults `false` and `[]` on create) needs `admin`, as `write` only sets and clears values
+ * (`403 FORBIDDEN` otherwise); a super user passes every check, and only org admins and supers create projects (the creator gets
  * `admin`). A project holding secrets is not removed (`409 CONFLICT`); a value over 64 KiB is `413 TOO_LARGE`; a
  * secret with no value reads `404 NOT_SET`. Every answer carries `Cache-Control: no-store`. {@link redirectTo} turns
  * every answer into a `302` there; {@link failures} answers canned responses first.
@@ -397,6 +399,15 @@ export class FakeSecretsTenant {
       const readable = request.valueReadable;
       if (readable !== undefined && typeof readable !== "boolean") {
         throw new Refusal(400, "INVALID", "valueReadable is not a boolean.");
+      }
+      // Only admin turns on script reads or changes where a reference may go: write alone sets and clears values.
+      const currentReadable = secret?.valueReadable ?? false;
+      const currentHosts = secret?.allowedHosts ?? [];
+      const changesReadable = readable !== undefined && readable !== currentReadable;
+      const changesHosts =
+        hosts !== undefined && JSON.stringify([...(hosts as string[])]) !== JSON.stringify(currentHosts);
+      if (changesReadable || changesHosts) {
+        need("admin");
       }
       const next: FakeSecret = {
         value: typeof value === "string" ? value : (secret?.value ?? null),

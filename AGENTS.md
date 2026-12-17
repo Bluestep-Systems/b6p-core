@@ -225,7 +225,9 @@ are load-bearing rather than stylistic — each records something this repo undi
   `default/NAME` (`parseSecretRef`). The contract's `code` maps to `Err.Secrets*` (`NOT_ENABLED`, `NOT_FOUND`,
   `NOT_SET`, `FORBIDDEN`, `SCOPE_MISSING` with `scope`, `KEY_MISSING`, `INVALID`, `CONFLICT`, `TOO_LARGE`); a refusal
   without a known code is `SecretsUnexpectedResponseError` (`unknown-refusal`), never guessed into one. An access
-  level the client does not know is dropped, never read as more. `FakeSecretsTenant` (`src/testing/`) is the
+  level the client does not know is dropped, never read as more. `write` sets and clears values only; changing
+  `valueReadable` or `allowedHosts` is `admin`'s (the tenant decides; `FakeSecretsTenant` enforces it), and no doc may
+  say otherwise. `FakeSecretsTenant` (`src/testing/`) is the
   contract's double.
 - **A prompt that overwrites or deletes puts its safe option first and passes
   `{ destructive: true, safeOption }`.** Prompt implementations answer `options[0]` on an empty

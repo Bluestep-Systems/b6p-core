@@ -18,7 +18,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tenant origin named and never through a redirect; the platform token is never sent there, and the gateway,
   `mcpHeaders` and git's credential helper never send the secrets token. With none stored, secrets calls fail
   `SecretsAuthError` `secrets-token-missing`. Values are never cached, logged or quoted, and a server's error text is
-  scrubbed of the value just sent. Principal ids `.`, `..` or holding `/` or `\` are refused. New errors under
+  scrubbed of the value just sent. Changing a secret's `valueReadable` or `allowedHosts` takes `admin` on its
+  project (the tenant answers `FORBIDDEN` to `write` alone, which sets and clears values only). Principal ids `.`, `..` or holding `/` or `\` are refused. New errors under
   `Err.SecretsError`; `parseSecretRef`, `parseTenantOrigin`, `isSecretName`, `secretsErrorFor`, `redactSent`,
   `SecretsScopes`, `DEFAULT_SECRET_PROJECT`, `PersistedSecretsTokenStore`, `SECRETS_TOKEN_KEY`, the
   `SecretsTokenStore` / `SecretsTokenStatus` types and the `Secret*` types; `FakeSecretsTenant` for specs. Needs a web

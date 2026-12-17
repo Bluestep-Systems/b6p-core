@@ -369,10 +369,12 @@ export class SecretsService {
   }
 
   /**
-   * Create or change a secret (`write` on its project). A new secret needs `value`; leaving it out of a change
-   * keeps the stored value. Returns the secret's metadata.
+   * Create or change a secret. Setting or clearing the value needs `write` on its project; changing
+   * `valueReadable` or `allowedHosts` needs `admin` on it (or a true super user), else the tenant answers
+   * `FORBIDDEN` (`Err.SecretsForbiddenError`). A new secret needs `value`; leaving it out of a change keeps the stored
+   * value. Returns the secret's metadata.
    * @throws {Err.SecretsArgumentError} for a name outside the contract's form, or a byte value that is not UTF-8
-   * @throws {Err.SecretsError} a subclass naming what the tenant refused (`TOO_LARGE`, `INVALID`, ...)
+   * @throws {Err.SecretsError} a subclass naming what the tenant refused (`TOO_LARGE`, `INVALID`, `FORBIDDEN`, ...)
    * @lastreviewed null
    */
   async set(tenant: string, address: SecretAddress, request: SecretSetRequest): Promise<SecretMetadata> {
