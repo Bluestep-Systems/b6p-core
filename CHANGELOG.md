@@ -7,16 +7,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-### Changed
-
-- **Breaking (type):** `GatewayRollout.pusher` is now `GatewayRolloutPusher` (ClickUp 1k5g91bw26z), a union on `kind`:
-  `{ kind: "global-user", classid, seqnum }` or `{ kind: "crash-recovery" }`, a rollout the gateway recorded itself after
-  a restart, which has no person to name. A rollout read used to fail with "no usable pusher" on such a rollout. It is
-  read from `pusherKind` and `pusher` (web-global 26.12.17.00): `global-user` with a usable actor, or `crash-recovery`
-  with a null `pusher`; no `pusherKind` (an older gateway) with a usable actor reads as `global-user`; anything else
-  is `GatewayUnexpectedResponseError`. `GatewayRolloutActor` stays for `retriedBy`, a person always. `FakeGateway` serves a rollout fixture's
-  `pusher` as the gateway's `pusherKind` plus `pusher`.
-
 ### Added
 
 - **git's credential helper answers BlueStep sites the gateway vouches for** (ClickUp 1k5g91bw241), so a GitSite's
@@ -48,10 +38,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **Breaking (type):** `GatewayRollout.pusher` is now `GatewayRolloutPusher` (ClickUp 1k5g91bw26z), a union on `kind`:
+  `{ kind: "global-user", classid, seqnum }` or `{ kind: "crash-recovery" }`, a rollout the gateway recorded itself after
+  a restart, which has no person to name. A rollout read used to fail with "no usable pusher" on such a rollout. It is
+  read from `pusherKind` and `pusher` (web-global 26.12.17.00): `global-user` with a usable actor, or `crash-recovery`
+  with a null `pusher`; no `pusherKind` (an older gateway) with a usable actor reads as `global-user`; anything else
+  is `GatewayUnexpectedResponseError`. `GatewayRolloutActor` stays for `retriedBy`, a person always. `FakeGateway` serves a rollout fixture's
+  `pusher` as the gateway's `pusherKind` plus `pusher`.
+
 - `GitCredentialHostSource` gains `site-domain` and `gateway-vouched`; a consumer switching over it exhaustively
   needs the two cases. A `B6PCore`'s `setupGit()` now also writes the `*.bluestep.net` pair when no other helper
   answers BlueStep sites (or when asked to replace them), and `removeGit()` takes it out with b6p's other entries.
   `GitCredentialSetupResult` gains `heldBack`.
+
+### Fixed
+
+- **A stored session the server no longer knows is signed in again, instead of failing every script command** (ClickUp 1k5g91bw5v5) with
+  `Expected exactly 1 parent for scriptRoot …, got 0 … "You are not signed in. Sign in and try again."`. When a site
+  loses a session (a pod restart, a token-bound session it signed out), it answers the stored cookie with a new,
+  anonymous session; `SessionManager` stored that cookie and kept it fresh on every use, and `/gql` answers an
+  anonymous request with HTTP 200 and `extensions.code` `UNAUTHENTICATED`, which nothing read. So `script push`,
+  `pull` and `audit` on that site failed until `b6p sessions clear`, or 30 minutes without a b6p command there.
+  `SessionManager.csrfFetch` now reads a `/gql` answer for that code, drops the session and sends the request once
+  more over a fresh sign-in with the stored token. If that answer is anonymous too, it is returned unchanged, so the
+  caller reports the server's own message. Every `/gql` caller gets this (`core.schema`, `core.component`,
+  `core.gitSite` and a consumer's own `csrfFetch`), a request sent with `retries` 0 included, but only when nothing in it
+  ran: every error is `UNAUTHENTICATED` (web refuses an anonymous caller per field, before running it) and no top-level
+  field answered (`data` null, or every field in it null); an answer where a field ran is returned as it is. A body
+  read once (a stream, an async iterable) is never sent again. An answer that carries `extensions.sessionRefusal` (a signed-in session the
+  server's access gate refused: a locked organization, an address filter, a credential to renew) is returned as it
+  is, with no new sign-in, so the caller still reports the server's reason. Other paths and other GraphQL errors are
+  untouched, and `csrfFetch`'s signature is unchanged.
 
 ## [1.14.0] - 2026-12-16
 
@@ -201,7 +218,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     stores the approved token with its record, and revokes the token it replaced when a sign-in on the same gateway
     made it, presenting that token's own `tokens:self`. A pasted token is never revoked, and a token is never sent
     to a gateway other than the one that made it. The gateway fixes the scopes (`mcp, kb:read, kb:push,
-    registry:read, tokens:self`), the 90-day refreshable lifetime and the name (`b6p on <host> <yyyy-MM-dd HH:mm>`).
+registry:read, tokens:self`), the 90-day refreshable lifetime and the name (`b6p on <host> <yyyy-MM-dd HH:mm>`).
   - `logout({ revokePasted? })` revokes a sign-in's token (a pasted one only when asked) and forgets it; offline it
     forgets it and says the token stays live.
   - `renewIfDue({ force?, now? })` rotates a sign-in's refreshable token to 90 days from now once 30 days or fewer
@@ -489,8 +506,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - **`core.gateway.kb`: manage global knowledge bases** (ClickUp CU-1k5g91bqj91). `create({ name, title?, liveBranch?,
-  access? })`, `detail(id)` and `read(name)` (each returning `{ kb, etag }`) and `update(id, etag, { title?,
-  liveBranch?, access? })`, one `PATCH` with `If-Match`. Nothing prompts. Types `GatewayKnowledgeBaseDetail`,
+access? })`, `detail(id)` and `read(name)` (each returning `{ kb, etag }`) and `update(id, etag, { title?,
+liveBranch?, access? })`, one `PATCH` with `If-Match`. Nothing prompts. Types `GatewayKnowledgeBaseDetail`,
   `GatewayKnowledgeBaseVersion`, `GatewayKnowledgeBaseCreateRequest`, `GatewayKnowledgeBaseChanges`.
 - **`GatewayKnowledgeBaseAccess`**: `{ kind: "public" } | { kind: "private" } | { kind: "unknown", rawKind, raw }`,
   matched exactly. Unknown is never public and is refused when set (`GatewayKnowledgeBaseAccessInput` is public or
@@ -668,7 +685,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the typed entries of `GET /api/v1/knowledge-bases` (a malformed body is
   `GatewayUnexpectedResponseError`); `resolve(ref)` takes `<name>` (global) or `<U…>/<name>` (tenant)
   and throws `GatewayKnowledgeBaseError` for a bad, unknown or ambiguous address; `pull(ref, { cwd,
-  dir? })` clones the live branch or fast-forwards an existing clone of the same repository (a clone
+dir? })` clones the live branch or fast-forwards an existing clone of the same repository (a clone
   not on the live branch, not tracking it, or detached, is `GatewayKnowledgeBaseError` `wrong-branch` before any fetch; a clone
   of another repository is `GatewayWorkingCopyError` `wrong-repository`; local changes in the way are
   `GatewayDirtyWorkingTreeError`; it never prompts and never discards local changes; a listed name or tenant that is not a safe folder name, such as `.git`, `GIT~1` or a Windows device name, is `unsafe-name` before any clone request; control and format characters in a listing's text fields make it an invalid listing); `push(dir, { cwd? })`
@@ -784,7 +801,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   asks for a snapshot must treat `publishedSha === null` as a failure. `typeCheckDiagnostics`, `keptPlatformOnly`, `pushed`
   and the overwrite-declined error (`Err.OverwriteDeclinedError`, with `paths`) keep their meaning.
 - **The commit author is never invented**: the `author` option of `push`, `pushCurrent` and `deploy`, else `git config
-  user.name`/`user.email` for the draft folder, else `GIT_AUTHOR_*`/`GIT_COMMITTER_*` from the environment, else a
+user.name`/`user.email` for the draft folder, else `GIT_AUTHOR_*`/`GIT_COMMITTER_*` from the environment, else a
   `GitIdentityError`, thrown before the compile and before the platform is touched.
 - `PullResult` gains `switchedToGit`; `DeployConfig` gains optional `author` and `message`; `ScriptService.pull` gains
   `enableGit`; `B6PProviders` gains optional `gitFs` (default `node:fs`) and `gitEnv`.
@@ -821,7 +838,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   ([b6p-cli#35](https://github.com/Bluestep-Systems/b6p-cli/issues/35), ClickUp 86bcn314g). The
   platform sends files last saved before about May 2026 with `W/"<ms>-<id>"`, which matched none of
   the ETag patterns, so `ScriptFile.download()` threw `Err.EtagParsingError` (`Could not parse
-  upstairs etag`) and the pull ended there, before `declarations/` was refreshed. A weak numeric
+upstairs etag`) and the pull ended there, before `declarations/` was refreshed. A weak numeric
   ETag is now handled like a strong one: it carries no content hash, so the integrity check is
   skipped (logged at debug), the file is written and its sync record kept. `getUpstairsHash()`
   already returned `null` for it and still does; audit and push read it as indeterminate, as before.
