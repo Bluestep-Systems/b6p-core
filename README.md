@@ -769,15 +769,21 @@ await core.gitCredential.removeGit(); // { removed, keptResets: [{ url, file, re
 - **Sites the gateway vouches for (GitSites).** A GitSite's repository (`https://<site>.bluestep.net/git/general/…`)
   is often on a site no script pull has reached. When the gateway is under `bluestep.net` and the core wires
   `core.gateway.siteHosts` (a `B6PCore` does), the list also carries `*.bluestep.net` (`source: "site-domain"`), and
-  setup writes its reset-then-b6p pair like any host's, so git asks b6p about every BlueStep site. The rule only
+  setup writes its reset-then-b6p pair, so git asks b6p about every BlueStep site. That reset would cut off a helper
+  that answers the sites b6p does not, so setup writes the row only when no other helper in the system or global
+  config answers BlueStep sites (a conditional `includeIf` counts, since its file may add one; b6p's own recorded older
+  command does not), checked again under git's lock on the file it writes, or when the caller passes
+  `replaceSiteHelpers: true`; otherwise the row (and the
+  vouched sites under it) is left alone and listed in the result's `heldBack` (`GitCredentialHeldBack`: the row and
+  the helpers git asks there now), for the consumer to ask the user about. The rule only
   routes: b6p answers such a host (exactly one label under the domain, no port) the first time only after the
   gateway says it is a site the token's account can sign in to (`GET /api/v1/git-credential/hosts/{host}`, scope
   `mcp`: `200 {"host","via"}` with `via` `fleet`, `reseller` or `vouched`, as web-global's tenant catalog decides, else `404`), and then records it
   (`source: "gateway-vouched"`) with a SHA-256 fingerprint of the gateway origin and the token, so later requests
   with the same token do not ask again and another account's token is asked about afresh. The gateway is asked about
   exactly the token git is then handed (one read). A no, or a gateway that cannot say, is an empty answer and records
-  nothing. A helper set for one site after b6p's `*.bluestep.net` pair counts against the row in status, and setup
-  puts b6p's pair back after it. The route is b6p-core's proposal, not yet served by web-global: until it is, every
+  nothing. A helper set for one site after b6p's `*.bluestep.net` pair counts against the row in status; setup puts
+  b6p's pair back after it only with `replaceSiteHelpers`. The route is b6p-core's proposal, not yet served by web-global: until it is, every
   check is a no and such a site still asks for a password. `FakeGateway.siteHosts` answers it in specs.
 - **`store` and `erase` do nothing.** The token enters only through the consumer's sign-in. git sends `erase` after
   any 401, and one tenant refusing the token (or an outage answered with a 401) must not sign b6p out everywhere.

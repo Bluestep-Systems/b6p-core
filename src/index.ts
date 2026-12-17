@@ -194,6 +194,7 @@ export {
 export type {
   GitCredentialCloneOptions,
   GitCredentialHelperOptions,
+  GitCredentialHeldBack,
   GitCredentialHost,
   GitCredentialHostSource,
   GitCredentialHostStatus,
@@ -201,6 +202,7 @@ export type {
   GitCredentialKeptResetReason,
   GitCredentialRemoveOptions,
   GitCredentialRemoveResult,
+  GitCredentialSetupOptions,
   GitCredentialSetupResult,
   GitCredentialSetupStatus,
   GitCredentialStatusScope,
@@ -351,6 +353,7 @@ export type {
   GatewayMarketplaceRepoList,
   GatewayRollout,
   GatewayRolloutActor,
+  GatewayRolloutPusher,
   GatewayRolloutCode,
   GatewayRolloutConsumer,
   GatewayRolloutConsumerStatus,

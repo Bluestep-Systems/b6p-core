@@ -1312,7 +1312,7 @@ test("clearSettings and clearAll keep the record of b6p's resets, so a later rem
       progress: { withProgress: async (tasks) => Promise.all(tasks.map((t) => t.execute())) },
     });
     try {
-      await b6p.gitCredential.setupGit();
+      await b6p.gitCredential.setupGit({ replaceSiteHelpers: true });
       await b6p.setConfig("debugMode", true).catch(() => undefined);
       await b6p[clear]();
       assert.ok(pub[PublicKeys.GIT_CREDENTIAL_RESETS], `${clear} kept the record`);
@@ -1680,7 +1680,7 @@ test("clear keeps the record whole: a removal during a slow clear still finds b6
     progress: { withProgress: async (tasks) => Promise.all(tasks.map((t) => t.execute())) },
   });
   try {
-    await b6p.gitCredential.setupGit();
+    await b6p.gitCredential.setupGit({ replaceSiteHelpers: true });
     const clearing = b6p.clearSettings();
     await sleepMs(50);
     const result = await b6p.gitCredential.removeGit();
@@ -2857,9 +2857,10 @@ test("setup writes one *.bluestep.net pair; hosts under it get none of their own
   await hosts.record("https://gitsite.bluestep.net/", "gateway", "f1");
   await hosts.record("https://tenant.example.com/");
 
-  const result = await service.setupGit();
+  const result = await service.setupGit({ replaceSiteHelpers: true });
   assert.deepStrictEqual(result.added, ["gateway.bluestep.net", "*.bluestep.net", "tenant.example.com"]);
   assert.deepStrictEqual(result.alreadyConfigured, [TENANT, "gitsite.bluestep.net"]);
+  assert.deepStrictEqual(result.heldBack, []);
   assert.deepStrictEqual(
     result.hosts.map((h) => [h.host, h.source, h.configured]),
     [
@@ -2882,6 +2883,93 @@ test("setup writes one *.bluestep.net pair; hosts under it get none of their own
   assert.deepStrictEqual(gitGetAll(config.env, "credential.helper"), ["cache"]);
 });
 
+test("setup holds the *.bluestep.net row back when another helper answers BlueStep sites, vouched sites with it", async () => {
+  const config = scratchConfig("[credential]\n\thelper = cache\n");
+  const { service, hosts } = makeService({ config, siteHosts: siteCheck({}) });
+  await hosts.record("https://gitsite.bluestep.net/", "gateway", "f1");
+
+  const result = await service.setupGit();
+  assert.deepStrictEqual(result.added, ["gateway.bluestep.net"]);
+  assert.deepStrictEqual(result.heldBack, [
+    { host: "*.bluestep.net", helpers: ["cache"] },
+    { host: "gitsite.bluestep.net", helpers: ["cache"] },
+  ]);
+  assert.deepStrictEqual(gitGetAll(config.env, "credential.https://*.bluestep.net.helper"), []);
+  assert.deepStrictEqual(gitGetAll(config.env, "credential.https://gitsite.bluestep.net.helper"), []);
+  const row = result.hosts.find((h) => h.source === "site-domain");
+  assert.deepStrictEqual([row.configured, row.alsoAsked], [false, ["cache"]], "status says git asks cache there");
+  assert.deepStrictEqual((await service.setupGit()).heldBack.length, 2, "a second run holds it back again");
+});
+
+test("review: an includeIf may add a helper for BlueStep sites elsewhere, so the *.bluestep.net row is held back", async () => {
+  const config = scratchConfig('[includeIf "gitdir:~/work/"]\n\tpath = work.gitconfig\n');
+  const { service } = makeService({ config, siteHosts: siteCheck({}) });
+  const result = await service.setupGit();
+  assert.deepStrictEqual(result.heldBack, [{ host: "*.bluestep.net", helpers: ["includeif.gitdir:~/work/.path"] }]);
+  assert.deepStrictEqual(gitGetAll(config.env, "credential.https://*.bluestep.net.helper"), []);
+});
+
+test("review: b6p's own older command on the *.bluestep.net row is replaced, not held back as another's", async () => {
+  const config = scratchConfig("");
+  const { service } = makeService({ config, siteHosts: siteCheck({}) });
+  await service.setupGit({ helper: "!/old/b6p auth git-credential" });
+  const result = await service.setupGit({ helper: "!/new/b6p auth git-credential" });
+  assert.deepStrictEqual(result.heldBack, []);
+  assert.ok(result.added.includes("*.bluestep.net"), JSON.stringify(result.added));
+  assert.deepStrictEqual(gitGetAll(config.env, "credential.https://*.bluestep.net.helper"), [
+    "",
+    "!/new/b6p auth git-credential",
+  ]);
+});
+
+test("review: a helper another writer adds just before the locked edit holds the *.bluestep.net row back", async () => {
+  const config = scratchConfig("");
+  let raced = false;
+  const { service } = makeService({
+    config,
+    siteHosts: siteCheck({}),
+    edit: async (file, edit, real) => {
+      const before = fs.readFileSync(file, "utf8");
+      if (!raced && before.includes("gateway.bluestep.net")) {
+        raced = true;
+        fs.appendFileSync(file, "[credential]\n\thelper = manager\n");
+      }
+      return real(file, edit);
+    },
+  });
+  const result = await service.setupGit();
+  assert.ok(raced, "the race ran before the row's edit");
+  assert.deepStrictEqual(result.added, ["gateway.bluestep.net"]);
+  assert.deepStrictEqual(result.heldBack, [{ host: "*.bluestep.net", helpers: ["manager"] }]);
+  assert.deepStrictEqual(gitGetAll(config.env, "credential.https://*.bluestep.net.helper"), []);
+  assert.deepStrictEqual((await service.setupGit()).heldBack.length, 1, "a later run still holds it back");
+});
+
+test("setup writes the *.bluestep.net row unasked when no other helper answers BlueStep sites", async () => {
+  const config = scratchConfig("");
+  const { service } = makeService({ config, siteHosts: siteCheck({}) });
+  const result = await service.setupGit();
+  assert.deepStrictEqual(result.added, ["gateway.bluestep.net", "*.bluestep.net"]);
+  assert.deepStrictEqual(result.heldBack, []);
+});
+
+test("end to end: a site password the user's helper holds keeps working after setup; git never sees a reset for it", async () => {
+  const storeFile = path.join(tmp, `store-${++configN}`).replace(/\\/g, "/");
+  fs.writeFileSync(storeFile, "https://me:sitepw@gitsite.bluestep.net\n");
+  const scratch = scratchHome({ ".gitconfig": `[credential]\n\thelper = store --file=${storeFile}\n` });
+  const stateFile = path.join(tmp, `state-${++configN}.json`);
+  fs.writeFileSync(stateFile, JSON.stringify({ token: TOKEN, gatewayUrl: GATEWAY, public: {} }));
+  const script = path.join(__dirname, "support", "GitCredentialHelper.js").replace(/\\/g, "/");
+  const helper = `!"${process.execPath.replace(/\\/g, "/")}" "${script}" "${stateFile.replace(/\\/g, "/")}"`;
+  const { service } = makeService({ config: { env: scratch.env }, siteHosts: siteCheck({}) });
+  const result = await service.setupGit({ helper });
+  assert.deepStrictEqual(result.heldBack[0], { host: "*.bluestep.net", helpers: [`store --file=${storeFile}`] });
+
+  const filled = credential("fill", "protocol=https\nhost=gitsite.bluestep.net\n\n", scratch.env);
+  assert.strictEqual(filled.status, 0, filled.stderr);
+  assert.match(filled.stdout, /^password=sitepw$/m);
+});
+
 test("end to end: git asks b6p alone for a new GitSite host; a store helper never sees the token; others get nothing", async () => {
   const storeFile = path.join(tmp, `store-${++configN}`).replace(/\\/g, "/");
   const scratch = scratchHome({ ".gitconfig": `[credential]\n\thelper = store --file=${storeFile}\n` });
@@ -2893,7 +2981,7 @@ test("end to end: git asks b6p alone for a new GitSite host; a store helper neve
   const script = path.join(__dirname, "support", "GitCredentialHelper.js").replace(/\\/g, "/");
   const helper = `!"${process.execPath.replace(/\\/g, "/")}" "${script}" "${stateFile.replace(/\\/g, "/")}"`;
   const { service } = makeService({ config: { env: scratch.env }, siteHosts: siteCheck({}) });
-  await service.setupGit({ helper });
+  await service.setupGit({ helper, replaceSiteHelpers: true });
 
   const filled = credential("fill", "protocol=https\nhost=gitsite.bluestep.net\npath=git/general/site.git\n\n", scratch.env);
   assert.strictEqual(filled.status, 0, filled.stderr);
@@ -2964,7 +3052,10 @@ test("review 3: a helper on one site after b6p's *.bluestep.net pair leaves the 
   assert.strictEqual(before.configured, false);
   assert.deepStrictEqual(before.alsoAsked, [`store --file=${storeFile}`]);
 
-  const repaired = await service.setupGit({ helper });
+  const held = await service.setupGit({ helper });
+  assert.ok(!held.added.includes("*.bluestep.net"), "the site's own helper is not cut off unasked");
+  assert.deepStrictEqual(held.heldBack, [{ host: "*.bluestep.net", helpers: [`store --file=${storeFile}`] }]);
+  const repaired = await service.setupGit({ helper, replaceSiteHelpers: true });
   assert.ok(repaired.added.includes("*.bluestep.net"), JSON.stringify(repaired.added));
   assert.strictEqual((await row(service)).configured, true);
   const filled = credential("fill", "protocol=https\nhost=gitsite.bluestep.net\n\n", scratch.env);
