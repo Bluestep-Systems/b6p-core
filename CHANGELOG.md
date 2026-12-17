@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-17
+
 ### Added
 
 - **git's credential helper answers BlueStep sites the gateway vouches for** (ClickUp 1k5g91bw241), so a GitSite's
