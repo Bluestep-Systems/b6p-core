@@ -353,6 +353,7 @@ export type {
   GatewayMarketplaceRepoList,
   GatewayRollout,
   GatewayRolloutActor,
+  GatewayRolloutPusher,
   GatewayRolloutCode,
   GatewayRolloutConsumer,
   GatewayRolloutConsumerStatus,

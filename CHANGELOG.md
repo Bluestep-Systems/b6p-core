@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking (type):** `GatewayRollout.pusher` is now `GatewayRolloutPusher` (ClickUp 1k5g91bw26z), a union on `kind`:
+  `{ kind: "global-user", classid, seqnum }` or `{ kind: "crash-recovery" }`, a rollout the gateway recorded itself after
+  a restart, which has no person to name. A rollout read used to fail with "no usable pusher" on such a rollout. It is
+  read from `pusherKind` and `pusher` (web-global 26.12.17.00): `global-user` with a usable actor, or `crash-recovery`
+  with a null `pusher`; no `pusherKind` (an older gateway) with a usable actor reads as `global-user`; anything else
+  is `GatewayUnexpectedResponseError`. `GatewayRolloutActor` stays for `retriedBy`, a person always. `FakeGateway` serves a rollout fixture's
+  `pusher` as the gateway's `pusherKind` plus `pusher`.
+
 ### Added
 
 - **git's credential helper answers BlueStep sites the gateway vouches for** (ClickUp 1k5g91bw241), so a GitSite's

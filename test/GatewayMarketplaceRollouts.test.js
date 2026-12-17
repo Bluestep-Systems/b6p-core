@@ -57,7 +57,7 @@ function rollout(id, stage, consumers, extra = {}) {
   return {
     id,
     repo: "pkg",
-    pusher: { classid: 100, seqnum: 7 },
+    pusher: { kind: "global-user", classid: 100, seqnum: 7 },
     pushedAt: "2026-12-14T10:00:00Z",
     commit: "a".repeat(40),
     tags: [{ tag: "v2", commit: "a".repeat(40) }],
@@ -114,7 +114,7 @@ test("rollouts lists the repo's rollouts with every field typed", async () => {
     const [first] = rows;
     assert.strictEqual(first.stage, "REFUSED");
     assert.strictEqual(first.code, "DRIFTED");
-    assert.deepStrictEqual(first.pusher, { classid: 100, seqnum: 7 });
+    assert.deepStrictEqual(first.pusher, { kind: "global-user", classid: 100, seqnum: 7 });
     assert.deepStrictEqual(first.tags, [{ tag: "v2", commit: "a".repeat(40) }]);
     assert.strictEqual(first.retriedBy, null);
     assert.strictEqual(first.counts.REFUSED, 1);
@@ -196,6 +196,63 @@ test("a malformed rollout, an unknown stage or an unknown status is GatewayUnexp
       },
     });
     await rejectsWith(market.rollout("pkg", ID_TWO), Err.GatewayUnexpectedResponseError);
+  });
+});
+
+test("the fake serves the public pusher union in the gateway's wire shape", async () => {
+  await withGateway(async (fake, market) => {
+    fake.rollouts = [
+      rollout(ID_ONE, "APPLIED", [], { pusher: { kind: "crash-recovery" } }),
+      rollout(ID_TWO, "APPLIED", [], { pusher: { kind: "global-user", classid: 100, seqnum: 7 } }),
+    ];
+    const [recovered, person] = await market.rollouts("pkg");
+    assert.deepStrictEqual(recovered.pusher, { kind: "crash-recovery" });
+    assert.deepStrictEqual(person.pusher, { kind: "global-user", classid: 100, seqnum: 7 });
+    assert.deepStrictEqual((await market.rollout("pkg", ID_ONE)).pusher, { kind: "crash-recovery" });
+  });
+});
+
+test("pusherKind on the wire: global-user, crash-recovery, absent (older gateway) and anything else", async () => {
+  await withGateway(async (fake, market) => {
+    let wire = {};
+    fake.route({
+      method: "GET",
+      prefix: `/api/v1/registry/repos/pkg/rollouts/${ID_ONE}`,
+      handler: (req, res) => {
+        const { pusher, ...rest } = rollout(ID_ONE, "APPLIED", []);
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ...rest, ...wire }));
+      },
+    });
+    const read = async (next) => {
+      wire = next;
+      return market.rollout("pkg", ID_ONE);
+    };
+    const user = { classid: 100, seqnum: 7 };
+    assert.deepStrictEqual((await read({ pusherKind: "global-user", pusher: user })).pusher, {
+      kind: "global-user",
+      ...user,
+    });
+    assert.deepStrictEqual((await read({ pusherKind: "crash-recovery", pusher: null })).pusher, {
+      kind: "crash-recovery",
+    });
+    // A gateway older than 26.12.17.00 sends no pusherKind: a valid actor is a global user.
+    assert.deepStrictEqual((await read({ pusher: user })).pusher, { kind: "global-user", ...user });
+    // Fail closed: a recovery with a pusher, a global user without a usable one, a missing pusher, an unknown kind.
+    for (const bad of [
+      { pusherKind: "crash-recovery", pusher: user },
+      { pusherKind: "crash-recovery" },
+      { pusherKind: "global-user", pusher: null },
+      { pusherKind: "global-user", pusher: { classid: "x", seqnum: 7 } },
+      { pusher: null },
+      {},
+      { pusherKind: "robot", pusher: user },
+      { pusherKind: "robot", pusher: null },
+      { pusherKind: null, pusher: user },
+    ]) {
+      const error = await rejectsWith(read(bad), Err.GatewayUnexpectedResponseError);
+      assert.match(error.message, /no usable pusher/);
+      assert.ok(!error.message.includes("robot"));
+    }
   });
 });
 

@@ -1215,6 +1215,13 @@ export interface GatewayRolloutActor {
 }
 
 /**
+ * Who pushed a rollout. A push a global user sent names them (`global-user`); a rollout the gateway recorded itself
+ * after a restart (`crash-recovery`) has no person to name. Switch on `kind`.
+ * @lastreviewed null
+ */
+export type GatewayRolloutPusher = ({ kind: "global-user" } & GatewayRolloutActor) | { kind: "crash-recovery" };
+
+/**
  * One organization in a rollout.
  * @lastreviewed null
  */
@@ -1269,7 +1276,11 @@ export interface GatewayRollout {
    * @lastreviewed null
    */
   repo: string;
-  pusher: GatewayRolloutActor;
+  /**
+   * Who pushed it: a global user, or the gateway itself for a rollout it recorded after a crash.
+   * @lastreviewed null
+   */
+  pusher: GatewayRolloutPusher;
   /**
    * When the push was made, as the gateway wrote it (ISO 8601).
    * @lastreviewed null
