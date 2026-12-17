@@ -27,7 +27,7 @@ const service = new GitCredentialService({
   siteHosts:
     state.vouched === undefined
       ? undefined
-      : { check: async (host) => (state.vouched.includes(host) ? { host, via: "home" } : null) },
+      : { check: async (host) => (state.vouched.includes(host) ? { host, via: "vouched" } : null) },
   resets: new GitCredentialResets(persistence),
   gitConfig: {
     run: async () => {

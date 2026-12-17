@@ -55,10 +55,10 @@ test("a site the account can sign in to answers its host and via; any other is n
   const fake = await FakeGateway.start();
   try {
     fake.grantToken(TOKEN, [Gateway.Scopes.MCP]);
-    fake.siteHosts.set("acme.bluestep.net", "home");
+    fake.siteHosts.set("acme.bluestep.net", "vouched");
     fake.siteHosts.set("partner.bluestep.net", "vouched");
     const sites = serviceFor(fake).siteHosts;
-    assert.deepStrictEqual(await sites.check("acme.bluestep.net", TOKEN), { host: "acme.bluestep.net", via: "home" });
+    assert.deepStrictEqual(await sites.check("acme.bluestep.net", TOKEN), { host: "acme.bluestep.net", via: "vouched" });
     assert.deepStrictEqual(await sites.check("partner.bluestep.net", TOKEN), {
       host: "partner.bluestep.net",
       via: "vouched",
@@ -79,7 +79,7 @@ test("a host that is not one bare lowercase host is never sent", async () => {
   const fake = await FakeGateway.start();
   try {
     fake.grantToken(TOKEN, [Gateway.Scopes.MCP]);
-    fake.siteHosts.set("acme.bluestep.net", "home");
+    fake.siteHosts.set("acme.bluestep.net", "vouched");
     const sites = serviceFor(fake).siteHosts;
     for (const host of ["ACME.bluestep.net", "acme.bluestep.net:8443", "acme.bluestep.net/x", "a b", "", "../x"]) {
       assert.strictEqual(await sites.check(host, TOKEN), null, host);
@@ -92,8 +92,8 @@ test("a host that is not one bare lowercase host is never sent", async () => {
 
 test("an off-contract 200 is GatewayUnexpectedResponseError, never a yes", async () => {
   for (const body of [
-    { host: "evil.bluestep.net", via: "home" },
-    { host: "acme.bluestep.net", via: "owner" },
+    { host: "evil.bluestep.net", via: "vouched" },
+    { host: "acme.bluestep.net", via: "home" },
     { host: "acme.bluestep.net" },
     ["acme.bluestep.net"],
     "yes",
@@ -120,7 +120,7 @@ test("a token without mcp, an unknown token, or a malformed one throws rather th
   const fake = await FakeGateway.start();
   try {
     fake.grantToken(TOKEN, [Gateway.Scopes.KB_READ]);
-    fake.siteHosts.set("acme.bluestep.net", "home");
+    fake.siteHosts.set("acme.bluestep.net", "vouched");
     await rejectsWith(serviceFor(fake).siteHosts.check("acme.bluestep.net", TOKEN), Err.GatewayScopeError);
     fake.revokeToken(TOKEN);
     await rejectsWith(serviceFor(fake).siteHosts.check("acme.bluestep.net", TOKEN), Err.GatewayAuthError);
@@ -151,7 +151,7 @@ test("the check presents the token it is given, never a fresh read of the store"
     const other = "b6pt_site_hosts_spec_other_token_0123";
     fake.grantToken(TOKEN, [Gateway.Scopes.MCP]);
     fake.grantToken(other, [Gateway.Scopes.MCP]);
-    fake.siteHosts.set("acme.bluestep.net", "home");
+    fake.siteHosts.set("acme.bluestep.net", "vouched");
     await serviceFor(fake, { token: other }).siteHosts.check("acme.bluestep.net", TOKEN);
     assert.deepStrictEqual(
       fake.requests.map((r) => r.authorization),

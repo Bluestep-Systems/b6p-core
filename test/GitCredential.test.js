@@ -2748,7 +2748,7 @@ test("without a site check there is no *.bluestep.net row and an unrecorded site
 });
 
 test("an unrecorded *.bluestep.net site is answered once the gateway vouches, recorded, and not asked again", async () => {
-  const siteHosts = siteCheck({ "gitsite.bluestep.net": "home" });
+  const siteHosts = siteCheck({ "gitsite.bluestep.net": "vouched" });
   const { service, hosts, persistence } = makeService({ siteHosts });
   assert.deepStrictEqual(await service.allowedHosts(), [
     { host: "gateway.bluestep.net", source: "gateway" },
@@ -2777,7 +2777,7 @@ test("a site the gateway does not vouch for, or a gateway that cannot say, gets 
   assert.deepStrictEqual(refused.asked, ["other.bluestep.net"]);
   assert.deepStrictEqual(await first.hosts.hosts(), []);
 
-  const down = siteCheck({ "gitsite.bluestep.net": "home" }, true);
+  const down = siteCheck({ "gitsite.bluestep.net": "vouched" }, true);
   const second = makeService({ siteHosts: down });
   warnings.length = 0;
   assert.strictEqual(await second.service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" })), "");
@@ -2809,7 +2809,7 @@ test("only one label under bluestep.net, https, no port, as git's * matches, is 
 });
 
 test("no usable token: the gateway is never asked", async () => {
-  const siteHosts = siteCheck({ "gitsite.bluestep.net": "home" });
+  const siteHosts = siteCheck({ "gitsite.bluestep.net": "vouched" });
   for (const token of [undefined, "not a token"]) {
     const { service } = makeService({ siteHosts, token });
     assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" })), "");
@@ -2818,7 +2818,7 @@ test("no usable token: the gateway is never asked", async () => {
 });
 
 test("a gateway not under bluestep.net brings no *.bluestep.net row and never asks", async () => {
-  const siteHosts = siteCheck({ "gitsite.bluestep.net": "home" });
+  const siteHosts = siteCheck({ "gitsite.bluestep.net": "vouched" });
   for (const gatewayUrl of ["https://gateway.example.com", "https://gateway.bluestep.net:8443", "http://127.0.0.1:9"]) {
     const { service } = makeService({ siteHosts, gatewayUrl });
     assert.ok(!(await service.allowedHosts()).some((h) => h.source === "site-domain"), gatewayUrl);
@@ -2909,7 +2909,7 @@ test("end to end: git asks b6p alone for a new GitSite host; a store helper neve
 test("review 1: a vouch holds only for the token it was made for; another account's token asks the gateway again", async () => {
   const OTHER = "b6pt_credentialHelperOtherAccount";
   let stored = TOKEN;
-  const siteHosts = siteCheck((host, token) => (token === TOKEN ? "home" : undefined));
+  const siteHosts = siteCheck((host, token) => (token === TOKEN ? "vouched" : undefined));
   const persistence = memoryPersistence();
   const make = (gatewayUrl) => makeService({ persistence, siteHosts, token: stored, gatewayUrl }).service;
   const ask = (service) => service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" }));
@@ -2935,7 +2935,7 @@ test("review 1: a gateway-vouched record off the *.bluestep.net row, or without 
 
 test("review 2: git is handed exactly the token the gateway vouched for, even when the store changes after", async () => {
   const reads = [TOKEN, "b6pt_credentialHelperSwappedInToken"];
-  const siteHosts = siteCheck({ "gitsite.bluestep.net": "home" });
+  const siteHosts = siteCheck({ "gitsite.bluestep.net": "vouched" });
   const { service } = makeService({ siteHosts, tokenSource: { token: async () => reads.shift() } });
   assert.strictEqual(await service.answer("get", req({ protocol: "https", host: "gitsite.bluestep.net" })), ANSWER);
   assert.deepStrictEqual(siteHosts.tokens, [TOKEN]);

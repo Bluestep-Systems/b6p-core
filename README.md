@@ -772,7 +772,7 @@ await core.gitCredential.removeGit(); // { removed, keptResets: [{ url, file, re
   setup writes its reset-then-b6p pair like any host's, so git asks b6p about every BlueStep site. The rule only
   routes: b6p answers such a host (exactly one label under the domain, no port) the first time only after the
   gateway says it is a site the token's account can sign in to (`GET /api/v1/git-credential/hosts/{host}`, scope
-  `mcp`: `200 {"host","via"}` with `via` `home`, `vouched` or `reseller`, else `404`), and then records it
+  `mcp`: `200 {"host","via"}` with `via` `fleet`, `reseller` or `vouched`, as web-global's tenant catalog decides, else `404`), and then records it
   (`source: "gateway-vouched"`) with a SHA-256 fingerprint of the gateway origin and the token, so later requests
   with the same token do not ask again and another account's token is asked about afresh. The gateway is asked about
   exactly the token git is then handed (one read). A no, or a gateway that cannot say, is an empty answer and records

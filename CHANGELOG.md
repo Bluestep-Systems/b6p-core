@@ -12,7 +12,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **git's credential helper answers BlueStep sites the gateway vouches for** (ClickUp 1k5g91bw241), so a GitSite's
   repository on a site no script pull has reached no longer asks for a password. `core.gateway.siteHosts`
   (`GatewaySiteHosts`) asks `GET /api/v1/git-credential/hosts/{host}` (scope `mcp`) whether a host is a site the
-  token's account can sign in to (`GatewaySiteHost`: `host`, `via` `home`, `vouched` or `reseller`; `null` on a
+  token's account can sign in to (`GatewaySiteHost`: `host`, `via` `fleet`, `reseller` or `vouched`; `null` on a
   `404`; `GatewayUnexpectedResponseError` for a `200` off contract). `GitCredentialContext.siteHosts` (optional;
   `B6PCore` wires it) brings a `*.bluestep.net` row into `allowedHosts()` and `setupStatus()` (source
   `site-domain`, only when the gateway is under `bluestep.net`), and `setupGit()` writes its reset-then-b6p pair, so

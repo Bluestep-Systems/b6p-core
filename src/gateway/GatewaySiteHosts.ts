@@ -5,11 +5,12 @@ import { requestedCredentialHost } from "../gitCredential/hosts";
 import type { GatewayClient } from "./GatewayClient";
 
 /**
- * How the caller's account reaches a site the gateway vouched for: it is a user there (`home`), it was vouched in
- * (`vouched`), or it reaches it as its reseller (`reseller`).
+ * How the caller's account reaches a site the gateway vouched for, as web-global's tenant catalog decides it: a
+ * fleet-scope account reaches every site (`fleet`), a reseller-scope one the sites under its reseller (`reseller`), any
+ * other one the sites it is vouched into (`vouched`).
  * @lastreviewed null
  */
-export type GatewaySiteHostVia = "home" | "vouched" | "reseller";
+export type GatewaySiteHostVia = "fleet" | "reseller" | "vouched";
 
 /**
  * The gateway's answer that a host is one of the caller's sites.
@@ -41,7 +42,7 @@ export interface GatewaySiteHostCheck {
   check(host: string, token: string): Promise<GatewaySiteHost | null>;
 }
 
-const VIAS: ReadonlySet<string> = new Set<GatewaySiteHostVia>(["home", "vouched", "reseller"]);
+const VIAS: ReadonlySet<string> = new Set<GatewaySiteHostVia>(["fleet", "reseller", "vouched"]);
 
 /**
  * Asks the gateway whether a host is one of the caller's sites, so git's credential helper can answer a BlueStep
@@ -56,7 +57,7 @@ const VIAS: ReadonlySet<string> = new Set<GatewaySiteHostVia>(["home", "vouched"
  * `GET /api/v1/git-credential/hosts/{host}` with the caller's token (scope `mcp`, the scope git's sign-in to a site
  * needs, so a token git could not use is never vouched for), through {@link GatewayClient} (gateway origin only,
  * queued, never redirected, the token only to its record's gateway): `200 {"host", "via"}` when the account can sign
- * in to that site (`via` is `home`, `vouched` or `reseller`), `404` when it cannot or the host is not a site. The
+ * in to that site (`via` is `fleet`, `reseller` or `vouched`), `404` when it cannot or the host is not a site. The
  * answer says nothing about any other host.
  *
  * //HUMAN-REVIEW-NEEDED: this route is b6p-core's proposal (CU-1k5g91bw241); web-global does not serve it yet. Until
