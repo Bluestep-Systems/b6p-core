@@ -8,6 +8,12 @@ import { clientHeaderValue, withClientHeader } from "../network/clientHeader";
 const SESSION_PERSISTENCE_KEY = "sessions";
 
 /**
+ * The `extensions.code` of a GraphQL error the server answers to a caller who is not signed in.
+ * @lastreviewed null
+ */
+const GQL_UNAUTHENTICATED = "UNAUTHENTICATED";
+
+/**
  * Fetch-compatible function signature used for HTTP requests.
  */
 type FetchFn = (url: string | URL, options?: RequestInit) => Promise<Response>;
@@ -86,6 +92,13 @@ export class SessionManager {
   /**
    * Performs the normal managed fetch, however, wraps it with additional CSRF management,
    * complete with retries.
+   *
+   * A GraphQL answer that says the request was anonymous (HTTP 200, `extensions.code` `UNAUTHENTICATED`) means the
+   * stored session is no longer signed in on the server: the session is dropped and the request is sent once more
+   * over a fresh sign-in. When that one is anonymous too, its answer is returned as it is, for the caller to report.
+   * This holds with `retries` 0 as well: the server refuses an anonymous request, it does not run it, so sending it
+   * again repeats nothing. An error from the second send is thrown as it is, and never starts a third.
+   * @lastreviewed null
    */
   public async csrfFetch(
     url: string | URL,
@@ -93,6 +106,21 @@ export class SessionManager {
     retries = this.MAX_RETRY_ATTEMPTS
   ): Promise<Response> {
     url = new URL(url);
+    const response = await this.sendWithCsrf(url, options, retries);
+    if (!(await this.saysNotSignedIn(url, response))) {
+      return response;
+    }
+    await this.deleteSession(url.origin);
+    this.prompt.info("Session no longer signed in, signing in again...");
+    return await this.sendWithCsrf(url, options, retries);
+  }
+
+  /**
+   * One request with a CSRF token over the origin's session, signing in first when there is none, with the retries
+   * for a failed request. It does not read the answer's body: `csrfFetch` does.
+   * @lastreviewed null
+   */
+  private async sendWithCsrf(url: URL, options: RequestInit | undefined, retries: number): Promise<Response> {
     const origin = url.origin;
 
     const session = await this.getSession(origin);
@@ -142,13 +170,13 @@ export class SessionManager {
           await this.deleteSession(origin);
           this.prompt.info("Session expired/etc, attempting to re-authenticate...");
           await sleep((this.MAX_RETRY_ATTEMPTS + 1 - retries) * 1_000);
-          return await this.csrfFetch(url, options, retries - 1);
+          return await this.sendWithCsrf(url, options, retries - 1);
         }
         currentSession.lastCsrfToken = null;
         this.prompt.info(`Request didn't work, retrying... (${retries} attempts left)`);
         await this.deleteSession(origin);
         await sleep((this.MAX_RETRY_ATTEMPTS + 1 - retries) * 1_000);
-        return await this.csrfFetch(url, options, retries - 1);
+        return await this.sendWithCsrf(url, options, retries - 1);
       }
       throw e;
     }
@@ -244,6 +272,41 @@ export class SessionManager {
       } catch (e) {
         this.logger.warn("onLogin callback failed:", e instanceof Error ? e.message : String(e));
       }
+    }
+  }
+
+  /**
+   * Whether a `/gql` answer says the request ran with no signed-in user: any error whose `extensions.code` is
+   * `UNAUTHENTICATED`. The server answers that with HTTP 200, so the status alone never shows it. It happens when the
+   * server lost or ended the session behind a stored cookie (a pod restart, a token-bound session signed out): the
+   * server then hands out a new, anonymous session, and `processResponse` stores its cookie as if it were signed in.
+   * Reads a copy of the body, so the caller can still read the response. Anything that is not such an answer
+   * (another path, not JSON, another shape) is `false`.
+   * @lastreviewed null
+   */
+  private async saysNotSignedIn(url: URL, response: Response): Promise<boolean> {
+    if (url.pathname !== ApiEndpoints.GQL || !response.ok) {
+      return false;
+    }
+    try {
+      const body: unknown = await response.clone().json();
+      if (typeof body !== "object" || body === null || !("errors" in body) || !Array.isArray(body.errors)) {
+        return false;
+      }
+      return body.errors.some((error: unknown) => {
+        if (typeof error !== "object" || error === null || !("extensions" in error)) {
+          return false;
+        }
+        const extensions: unknown = error.extensions;
+        return (
+          typeof extensions === "object" &&
+          extensions !== null &&
+          "code" in extensions &&
+          extensions.code === GQL_UNAUTHENTICATED
+        );
+      });
+    } catch {
+      return false;
     }
   }
 

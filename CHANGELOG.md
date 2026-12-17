@@ -7,6 +7,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A stored session the server no longer knows is signed in again, instead of failing every script command** (ClickUp 1k5g91bw5v5) with
+  `Expected exactly 1 parent for scriptRoot …, got 0 … "You are not signed in. Sign in and try again."`. When a site
+  loses a session (a pod restart, a token-bound session it signed out), it answers the stored cookie with a new,
+  anonymous session; `SessionManager` stored that cookie and kept it fresh on every use, and `/gql` answers an
+  anonymous request with HTTP 200 and `extensions.code` `UNAUTHENTICATED`, which nothing read. So `script push`,
+  `pull` and `audit` on that site failed until `b6p sessions clear`, or 30 minutes without a b6p command there.
+  `SessionManager.csrfFetch` now reads a `/gql` answer for that code, drops the session and sends the request once
+  more over a fresh sign-in with the stored token. If that answer is anonymous too, it is returned unchanged, so the
+  caller reports the server's own message. Every `/gql` caller gets this (`core.schema`, `core.component`,
+  `core.gitSite` and a consumer's own `csrfFetch`), a request sent with `retries` 0 included: the server refused the
+  anonymous request, it did not run it. Other paths and other GraphQL errors are untouched, and `csrfFetch`'s
+  signature is unchanged.
+
 ### Added
 
 - **git's credential helper answers BlueStep sites the gateway vouches for** (ClickUp 1k5g91bw241), so a GitSite's
