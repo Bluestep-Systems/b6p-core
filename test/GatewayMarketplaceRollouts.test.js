@@ -114,7 +114,7 @@ test("rollouts lists the repo's rollouts with every field typed", async () => {
     const [first] = rows;
     assert.strictEqual(first.stage, "REFUSED");
     assert.strictEqual(first.code, "DRIFTED");
-    assert.deepStrictEqual(first.pusher, { classid: 100, seqnum: 7 });
+    assert.deepStrictEqual(first.pusher, { kind: "global-user", classid: 100, seqnum: 7 });
     assert.deepStrictEqual(first.tags, [{ tag: "v2", commit: "a".repeat(40) }]);
     assert.strictEqual(first.retriedBy, null);
     assert.strictEqual(first.counts.REFUSED, 1);
@@ -196,6 +196,37 @@ test("a malformed rollout, an unknown stage or an unknown status is GatewayUnexp
       },
     });
     await rejectsWith(market.rollout("pkg", ID_TWO), Err.GatewayUnexpectedResponseError);
+  });
+});
+
+test("pusherKind: global-user, crash-recovery, absent (older gateway) and anything else", async () => {
+  await withGateway(async (fake, market) => {
+    const read = async (extra) => {
+      fake.rollouts = [rollout(ID_ONE, "APPLIED", [], extra)];
+      return market.rollout("pkg", ID_ONE);
+    };
+    const user = { classid: 100, seqnum: 7 };
+    assert.deepStrictEqual((await read({ pusherKind: "global-user" })).pusher, { kind: "global-user", ...user });
+    assert.deepStrictEqual((await read({ pusherKind: "crash-recovery", pusher: null })).pusher, {
+      kind: "crash-recovery",
+    });
+    // A gateway older than 26.12.17.00 sends no pusherKind: a valid actor is a global user.
+    assert.deepStrictEqual((await read({})).pusher, { kind: "global-user", ...user });
+    // Fail closed: a recovery with a pusher, a global user without a usable one, a missing pusher, an unknown kind.
+    for (const bad of [
+      { pusherKind: "crash-recovery", pusher: user },
+      { pusherKind: "crash-recovery" },
+      { pusherKind: "global-user", pusher: null },
+      { pusherKind: "global-user", pusher: { classid: "x", seqnum: 7 } },
+      { pusher: null },
+      { pusherKind: "robot", pusher: user },
+      { pusherKind: "robot", pusher: null },
+      { pusherKind: null, pusher: user },
+    ]) {
+      const error = await rejectsWith(read(bad), Err.GatewayUnexpectedResponseError);
+      assert.match(error.message, /no usable pusher/);
+      assert.ok(!error.message.includes("robot"));
+    }
   });
 });
 
