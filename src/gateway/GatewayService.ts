@@ -1,6 +1,7 @@
 import { GatewayClient } from "./GatewayClient";
 import { GatewayGit } from "./GatewayGit";
 import { GatewayKb } from "./GatewayKb";
+import { GatewaySiteHosts } from "./GatewaySiteHosts";
 import type { GatewayGitOptions } from "./GatewayGit";
 import { GatewayMarketplace } from "./GatewayMarketplace";
 import type { GatewayContext } from "./GatewayContext";
@@ -131,6 +132,12 @@ export class GatewayService {
    */
   readonly kb: GatewayKb;
 
+  /**
+   * Whether a host is one of the caller's sites, for git's credential helper.
+   * @lastreviewed null
+   */
+  readonly siteHosts: GatewaySiteHosts;
+
   constructor(ctx: GatewayContext, options: { git?: GatewayGitOptions } = {}) {
     this.client = new GatewayClient(ctx);
     this.git = new GatewayGit(ctx, this.client, options.git);
@@ -138,6 +145,7 @@ export class GatewayService {
     this.signIn = new GatewaySignInService(this.client, this.tokens, ctx);
     this.marketplace = new GatewayMarketplace(this.client, this.git);
     this.kb = new GatewayKb(this.client, this.git);
+    this.siteHosts = new GatewaySiteHosts(this.client);
   }
 
   /**

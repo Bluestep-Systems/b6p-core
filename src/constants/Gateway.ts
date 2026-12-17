@@ -154,6 +154,12 @@ export namespace Gateway {
     export const KNOWLEDGE_BASES = "/api/v1/knowledge-bases";
     export const REGISTRY_REPOS = "/api/v1/registry/repos";
     export const REGISTRY_TOMBSTONES = "/api/v1/registry/tombstones";
+    /**
+     * The per-host check git's credential helper asks (`GET .../{host}`, scope `mcp`): b6p-core's proposal
+     * (CU-1k5g91bw241), not yet served by web-global. See {@link GatewaySiteHosts}.
+     * @lastreviewed null
+     */
+    export const GIT_CREDENTIAL_HOSTS = "/api/v1/git-credential/hosts";
     export const GIT = "/api/v1/git";
     export const TOKENS = "/api/v1/tokens";
     /**

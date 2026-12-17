@@ -324,6 +324,19 @@ function matchHost(have: string, pattern: string): boolean {
 }
 
 /**
+ * For a target that is itself a wildcard row (`*.bluestep.net`, the hosts setup routes to b6p): whether a pattern
+ * host may match SOME of the hosts it stands for. Same number of labels, and each label either equal or a `*` in
+ * the target (any label there) or in the pattern. A concrete `gitsite.bluestep.net` entry applies to one host
+ * under the row, so it is `maybe` for the row, never `no`.
+ * @lastreviewed null
+ */
+function wildcardMayMatch(target: string, pattern: string): boolean {
+  const have = target.split(".");
+  const want = pattern.split(".");
+  return have.length === want.length && have.every((label, i) => label === "*" || want[i] === "*" || label === want[i]);
+}
+
+/**
  * credential.c match_partial_url, for a pattern git could not normalize: the pattern is split as
  * credential_from_url_1 does with partial URLs allowed (parts percent-decoded), and each part it
  * sets must equal the request's as written (case-sensitive), which is all git compares.
@@ -360,7 +373,14 @@ function partialMatch(url: string, host: string): CredentialContextMatch {
     // The request's host is as the remote URL wrote it: b6p answers any case of the allowed host, and `:443` beside
     // a default port, so a pattern naming one spelling matches only some of those requests.
     const spellings = splitPort(host).port === "" ? [host, `${host}:443`] : [host];
-    if (!spellings.includes(wantHost.toLowerCase())) {
+    const wanted = wantHost.toLowerCase();
+    const target = splitPort(host);
+    const named = splitPort(wanted);
+    const underRow =
+      target.host.includes("*") &&
+      wildcardMayMatch(target.host, named.host) &&
+      (named.port === target.port || (target.port === "" && named.port === "443"));
+    if (!spellings.includes(wanted) && !underRow) {
       return "no";
     }
     match = "maybe";
@@ -410,11 +430,12 @@ export function credentialContextMatch(url: string | null, host: string): Creden
   if (pattern.scheme !== "https") {
     return "no";
   }
-  if (!matchHost(target.host, pattern.host)) {
-    return "no";
-  }
   if (pattern.port !== (target.port === "443" ? "" : target.port)) {
     return "no";
+  }
+  if (!matchHost(target.host, pattern.host)) {
+    // A wildcard row (`*.bluestep.net`) stands for many hosts: an entry naming one of them applies to some.
+    return target.host.includes("*") && wildcardMayMatch(target.host, pattern.host) ? "maybe" : "no";
   }
   return pattern.user !== null || pattern.path !== "/" ? "maybe" : "yes";
 }

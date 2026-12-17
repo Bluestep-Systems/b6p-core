@@ -26,6 +26,32 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release that serves `/api/v1/secrets`.
 - `Gateway.Scopes.SECRETS_READ` and `SECRETS_WRITE`, also in `Gateway.Scopes.KNOWN`, so a device sign-in whose
   approval includes them is on contract.
+- **git's credential helper answers BlueStep sites the gateway vouches for** (ClickUp 1k5g91bw241), so a GitSite's
+  repository on a site no script pull has reached no longer asks for a password. `core.gateway.siteHosts`
+  (`GatewaySiteHosts`) asks `GET /api/v1/git-credential/hosts/{host}` (scope `mcp`) whether a host is a site the
+  token's account can sign in to (`GatewaySiteHost`: `host`, `via` `fleet`, `reseller` or `vouched`; `null` on a
+  `404`; `GatewayUnexpectedResponseError` for a `200` off contract). `GitCredentialContext.siteHosts` (optional;
+  `B6PCore` wires it) brings a `*.bluestep.net` row into `allowedHosts()` and `setupStatus()` (source
+  `site-domain`, only when the gateway is under `bluestep.net`), and `setupGit()` writes its reset-then-b6p pair, so
+  git asks b6p about every BlueStep site; hosts the pair covers get no pair of their own. `get` answers such a host
+  (one label, no port) only after the gateway vouches, then records it (`GitCredentialHosts.record(url, "gateway")`,
+  source `gateway-vouched`, with `vouchedFor`, a SHA-256 fingerprint of the gateway origin and the token, so the
+  vouch holds only for that token on that gateway); a no or an unreachable gateway is an empty answer and records
+  nothing. The token is read once: the gateway is asked about (`GatewaySiteHostCheck.check(host, token)`, presented
+  through `sequenceAs`) exactly the token git is handed. For status, an entry naming one site under the row is
+  `maybe` for it (`credentialContextMatch`), so a helper set for one site after b6p's pair leaves the row not
+  configured, and setup puts b6p's pair back after it.
+  `GitCredentialHosts.recorded()` lists hosts with their proof (`GitCredentialHostProof`); a record from before keeps
+  reading as a script pull, which a vouch never downgrades. `GitCredential.SITE_DOMAIN`,
+  `Gateway.Paths.GIT_CREDENTIAL_HOSTS`, and `FakeGateway.siteHosts` for specs.
+  **The route is this package's proposal and web-global does not serve it yet**: until it does, every check answers
+  `404` and such a site still asks for a password.
+
+### Changed
+
+- `GitCredentialHostSource` gains `site-domain` and `gateway-vouched`; a consumer switching over it exhaustively
+  needs the two cases. A `B6PCore`'s `setupGit()` now also writes the `*.bluestep.net` pair, and `removeGit()` takes
+  it out with b6p's other entries.
 
 ## [1.14.0] - 2026-12-16
 

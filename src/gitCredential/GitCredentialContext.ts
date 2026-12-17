@@ -1,5 +1,6 @@
 import type { GitCredentialHosts } from "../cache/GitCredentialHosts";
 import type { GitCredentialResets } from "../cache/GitCredentialResets";
+import type { GatewaySiteHostCheck } from "../gateway/GatewaySiteHosts";
 import type { PlatformContext } from "../PlatformContext";
 import type { GatewaySignInStore, GatewayTokenSource } from "../providers";
 import type { GitConfigRunner } from "./GitConfigRunner";
@@ -28,10 +29,17 @@ export interface GitCredentialContext extends PlatformContext {
    */
   gatewayUrl(): Promise<string>;
   /**
-   * The tenant hosts script pulls reached with the stored token.
+   * The tenant hosts proved for the stored token: by a script pull, or by the gateway's word.
    * @lastreviewed null
    */
   readonly hosts: GitCredentialHosts;
+  /**
+   * Asks the gateway whether a host under {@link GitCredential.SITE_DOMAIN} is one of the caller's sites. Optional:
+   * without it nothing can vouch for a new host, so setup writes no `*.<domain>` entry and the helper answers only
+   * the gateway and the recorded hosts.
+   * @lastreviewed null
+   */
+  readonly siteHosts?: GatewaySiteHostCheck;
   /**
    * The resets b6p wrote into the user's git config, so it removes only its own.
    * @lastreviewed null
