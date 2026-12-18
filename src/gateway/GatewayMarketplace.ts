@@ -11,6 +11,7 @@ import type {
   GatewayMarketplaceTombstone,
   GatewayRollout,
   GatewayRolloutActor,
+  GatewayRolloutPusher,
   GatewayRolloutConsumer,
   GatewayRolloutConsumerStatus,
   GatewayRolloutCounts,
@@ -294,6 +295,23 @@ function parseActor(value: JsonValue | undefined): GatewayRolloutActor | undefin
     : undefined;
 }
 
+/**
+ * Read who pushed a rollout from `pusherKind` and `pusher`. `global-user` needs a valid actor; `crash-recovery` needs a
+ * null `pusher`; no `pusherKind` (a gateway older than web-global 26.12.17.00) reads as `global-user`. Any other kind,
+ * or a kind and `pusher` that disagree, is undefined: the answer is refused, as the gateway refuses an unknown kind.
+ * @lastreviewed null
+ */
+function parsePusher(kind: JsonValue | undefined, pusher: JsonValue | undefined): GatewayRolloutPusher | undefined {
+  if (kind === "crash-recovery") {
+    return pusher === null ? { kind } : undefined;
+  }
+  if (kind !== undefined && kind !== "global-user") {
+    return undefined;
+  }
+  const actor = parseActor(pusher);
+  return actor === undefined ? undefined : { kind: "global-user", ...actor };
+}
+
 function parseConsumer(value: JsonValue | undefined, bad: (what: string) => Error): GatewayRolloutConsumer {
   if (!isRecord(value)) {
     throw bad("an organization of the wrong shape");
@@ -345,15 +363,29 @@ function parseRollout(value: JsonValue | undefined, subject: string, status: num
   if (!isRecord(value)) {
     throw bad("the wrong shape");
   }
-  const { id, repo, pusher, pushedAt, commit, tags, stage, code, reason, retriedBy, updatedAt, counts, consumers } =
-    value;
+  const {
+    id,
+    repo,
+    pusherKind,
+    pusher,
+    pushedAt,
+    commit,
+    tags,
+    stage,
+    code,
+    reason,
+    retriedBy,
+    updatedAt,
+    counts,
+    consumers,
+  } = value;
   if (typeof id !== "string" || !ROLLOUT_ID.test(id)) {
     throw bad("no usable id");
   }
   if (typeof repo !== "string" || INVISIBLE.test(repo)) {
     throw bad("no usable repo");
   }
-  const parsedPusher = parseActor(pusher);
+  const parsedPusher = parsePusher(pusherKind, pusher);
   if (parsedPusher === undefined) {
     throw bad("no usable pusher");
   }

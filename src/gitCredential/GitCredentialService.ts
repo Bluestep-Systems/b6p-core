@@ -139,6 +139,13 @@ export interface GitCredentialSetupResult {
    */
   readonly alreadyConfigured: string[];
   /**
+   * The rows not written because another helper answers them now and the caller did not ask to replace it
+   * ({@link GitCredentialSetupOptions.replaceSiteHelpers}): the `*.bluestep.net` row, and with it the sites the
+   * gateway vouched for under it. Empty when nothing was held back.
+   * @lastreviewed null
+   */
+  readonly heldBack: GitCredentialHeldBack[];
+  /**
    * Every allowed host as it stands after the setup. A host written for can still be
    * `configured: false` when a later entry of the user's applies to it (see
    * {@link GitCredentialHostStatus.others}).
@@ -227,6 +234,40 @@ export interface GitCredentialHelperOptions {
    * @lastreviewed null
    */
   readonly cwd?: string;
+}
+
+/**
+ * Options for {@link GitCredentialService.setupGit}.
+ * @lastreviewed null
+ */
+export interface GitCredentialSetupOptions extends GitCredentialHelperOptions {
+  /**
+   * Write the `*.bluestep.net` pair (`site-domain`) even when another helper answers BlueStep sites now. Its reset
+   * stops git asking that helper for every BlueStep site, so a site b6p does not answer (one the gateway does not
+   * vouch for, or every site while the gateway cannot say) gets no credential from it any more. Without this, such a
+   * row is left alone and reported in {@link GitCredentialSetupResult.heldBack}. Default `false`.
+   * @lastreviewed null
+   */
+  readonly replaceSiteHelpers?: boolean;
+}
+
+/**
+ * A row setup left alone because writing b6p's pair for it would stop git asking other helpers for hosts b6p may not
+ * answer (see {@link GitCredentialSetupOptions.replaceSiteHelpers}).
+ * @lastreviewed null
+ */
+export interface GitCredentialHeldBack {
+  /**
+   * The row: `*.bluestep.net`, or a site the gateway vouched for under it.
+   * @lastreviewed null
+   */
+  readonly host: string;
+  /**
+   * The helpers git asks for it now, which b6p's reset would cut off, in order, then the key of each conditional
+   * include (`includeif.<condition>.path`) whose file may add one where its condition holds.
+   * @lastreviewed null
+   */
+  readonly helpers: string[];
 }
 
 /**
@@ -475,6 +516,11 @@ export class GitCredentialService {
    * `configured: false` in `hosts` (read as {@link setupStatus} reads, in `cwd`), with the entry in
    * `others`.
    *
+   * The `*.bluestep.net` row is the exception to repairing: b6p answers only the sites the gateway vouches for there,
+   * so its reset would take away a helper that answers the others. When the system and global config already make git
+   * ask another helper for BlueStep sites, the row (and the vouched sites under it) is left alone and reported in
+   * `heldBack`, unless `replaceSiteHelpers` is set.
+   *
    * The whole run holds the git config lock ({@link GitCredentialResets.exclusive}), so two setups,
    * or a setup and a removal, never interleave, in one process or several.
    *
@@ -482,7 +528,7 @@ export class GitCredentialService {
    *   config file cannot be read, locked or written, or `git config` fails.
    * @lastreviewed null
    */
-  async setupGit(options: GitCredentialHelperOptions = {}): Promise<GitCredentialSetupResult> {
+  async setupGit(options: GitCredentialSetupOptions = {}): Promise<GitCredentialSetupResult> {
     const helper = checkedHelper(options.helper);
     const helpers = new Set([helper]);
     await this.requireGit(GIT_SETUP_FLOOR);
@@ -494,17 +540,39 @@ export class GitCredentialService {
       const added: string[] = [];
       const alreadyConfigured: string[] = [];
       const keptResets: GitCredentialKeptReset[] = [];
+      const heldBack: GitCredentialHeldBack[] = [];
+      let sitesHeld = false;
       for (const host of before.hosts) {
         // Re-read against the entries as they now are: the `*.bluestep.net` pair written for an earlier row already
         // sets up every host under it, so none of those gets a pair of its own.
-        if (askedFor(entries.filter(isWritableScope), host.host, helpers).configured) {
+        const now = askedFor(entries.filter(isWritableScope), host.host, helpers);
+        if (now.configured) {
           alreadyConfigured.push(host.host);
+          continue;
+        }
+        // b6p answers a site under the row only while the gateway vouches for it: never cut off a helper that answers
+        // the rest unasked. The vouched sites follow the row, so its decision is not undone one site at a time.
+        const replaced =
+          host.source === "site-domain" && !options.replaceSiteHelpers
+            ? this.wouldCutOff(entries, claims, host.host, helpers)
+            : [];
+        if (replaced.length > 0 || (host.source === "gateway-vouched" && sitesHeld)) {
+          sitesHeld ||= host.source === "site-domain";
+          heldBack.push({ host: host.host, helpers: replaced.length > 0 ? replaced : now.alsoAsked });
           continue;
         }
         const out = await this.removeFor(entries, claims, helpers, (url) => patternIsHost(url, host.host), "any");
         keptResets.push(...out.keptResets);
         entries = await this.helperEntries(options.cwd);
-        await this.install(entries, file, host.host, helper);
+        const guarded = host.source === "site-domain" && !options.replaceSiteHelpers;
+        if (!(await this.install(entries, file, host.host, helper, guarded))) {
+          // Another writer changed the file's helpers after the check: decide again from what it holds now.
+          entries = await this.helperEntries(options.cwd);
+          claims = await this.settleResets(entries);
+          sitesHeld = true;
+          heldBack.push({ host: host.host, helpers: this.wouldCutOff(entries, claims, host.host, helpers) });
+          continue;
+        }
         entries = await this.helperEntries(options.cwd);
         claims = await this.settleResets(entries);
         added.push(host.host);
@@ -513,12 +581,31 @@ export class GitCredentialService {
       return {
         added,
         alreadyConfigured,
+        heldBack,
         hosts: after.hosts,
         otherHelpers: after.otherHelpers,
         keptResets,
         scope: after.scope,
       };
     });
+  }
+
+  /**
+   * What b6p's reset for `host` would take away in the system and global config: each other helper git asks there,
+   * and each conditional include, whose file may add one where its condition holds (named by its key). A helper b6p
+   * recorded as its own (an older command of b6p's) is b6p's, not another's.
+   * @lastreviewed null
+   */
+  private wouldCutOff(
+    entries: readonly HelperEntry[],
+    claims: ResetClaims,
+    host: string,
+    helpers: ReadonlySet<string>
+  ): string[] {
+    const ours = new Set([...helpers, ...claims.owned.map((claim) => claim.record.helper)]);
+    const asked = askedFor(entries.filter(isWritableScope), host, ours);
+    const includes = asked.others.filter((entry) => /^includeif\./i.test(entry.key)).map((entry) => entry.key);
+    return [...asked.alsoAsked, ...new Set(includes)];
   }
 
   /**
@@ -608,19 +695,46 @@ export class GitCredentialService {
    * Append b6p's reset-then-`helper` pair for `host` to `file` in one edit under git's lock,
    * recorded `adding` (with the pairs the key had) before and `installed` after; when the edit
    * throws, the record is settled from the file as it then is. The edit is refused when the file no
-   * longer holds what the record counted, or does not parse.
+   * longer holds what the record counted, or does not parse. When `guarded`, nothing is written, and
+   * `false` returned, if the file's helper or conditional-include entries, read under the lock, are no
+   * longer exactly those in `entries`: the decision that the pair cuts off no other helper was made
+   * from them.
    * @lastreviewed null
    */
-  private async install(entries: readonly HelperEntry[], file: string, host: string, helper: string): Promise<void> {
+  private async install(
+    entries: readonly HelperEntry[],
+    file: string,
+    host: string,
+    helper: string,
+    guarded = false
+  ): Promise<boolean> {
     const key = helperKeyFor(host);
     const pairsBefore = pairsOf(entries, file, key, helper, this.pathStyle);
     await this.ctx.resets.put(file, key, { state: "adding", helper, pairsBefore });
     const bytes = asBytes(helper);
+    const style = this.pathStyle;
+    const helperLike = (key: string): boolean =>
+      /^credential\..*helper$/i.test(key) || /^includeif\..*\.path$/i.test(key);
+    const checked = entries
+      .filter(
+        (e) => e.kind !== "username" && e.file !== null && configPathKey(e.file, style) === configPathKey(file, style)
+      )
+      .map((e) => `${e.key}\0${asBytes(e.value)}`)
+      .join("\n");
+    let held = false;
     try {
       await this.ctx.gitConfig.editFile(file, (text) => {
         const parsed = parseConfigFile(text);
         if (parsed === null) {
           throw new Err.GitCredentialSetupError(`git config file ${file} could not be read as git reads it.`, null);
+        }
+        const now = parsed
+          .filter((e) => helperLike(e.key))
+          .map((e) => `${e.key}\0${e.value ?? ""}`)
+          .join("\n");
+        if (guarded && now !== checked) {
+          held = true;
+          return null;
         }
         if (pairsIn(parsed, key, bytes).length !== pairsBefore) {
           throw new Err.GitCredentialSetupError(`git config file ${file} changed while setup was writing it.`, null);
@@ -646,7 +760,12 @@ export class GitCredentialService {
         .catch(() => undefined);
       throw error;
     }
+    if (held) {
+      await this.settleResets(await this.helperEntries());
+      return false;
+    }
     await this.ctx.resets.put(file, key, { state: "installed", helper });
+    return true;
   }
 
   /**

@@ -8,6 +8,23 @@ import { clientHeaderValue, withClientHeader } from "../network/clientHeader";
 const SESSION_PERSISTENCE_KEY = "sessions";
 
 /**
+ * The `extensions.code` of a GraphQL error the server answers to a caller who is not signed in.
+ * @lastreviewed null
+ */
+const GQL_UNAUTHENTICATED = "UNAUTHENTICATED";
+
+// Whether a request body can be sent a second time: anything that is not read once (a stream, an async iterable).
+const canSendTwice = (body: RequestInit["body"]): boolean =>
+  body === undefined ||
+  body === null ||
+  typeof body === "string" ||
+  body instanceof URLSearchParams ||
+  body instanceof ArrayBuffer ||
+  ArrayBuffer.isView(body) ||
+  body instanceof Blob ||
+  body instanceof FormData;
+
+/**
  * Fetch-compatible function signature used for HTTP requests.
  */
 type FetchFn = (url: string | URL, options?: RequestInit) => Promise<Response>;
@@ -86,6 +103,17 @@ export class SessionManager {
   /**
    * Performs the normal managed fetch, however, wraps it with additional CSRF management,
    * complete with retries.
+   *
+   * A GraphQL answer that says the request was anonymous (HTTP 200, `extensions.code` `UNAUTHENTICATED`) means the
+   * stored session is no longer signed in on the server: the session is dropped and the request is sent once more
+   * over a fresh sign-in. When that one is anonymous too, its answer is returned as it is, for the caller to report.
+   * This holds with `retries` 0 as well, because it is sent again only when nothing in it ran: every error is
+   * `UNAUTHENTICATED` (a field the server refused before running it, as web reclassifies an anonymous caller's
+   * refusal) and no top-level field answered (`data` null, or every field in it null). Any other answer, one where a
+   * field did run among them, is returned as it is. An error from the second send is thrown as it is, and never starts
+   * a third. Only a body that can be sent twice is (none, a string, `URLSearchParams`, an `ArrayBuffer` or view, a
+   * `Blob` or `FormData`); any other (a stream, an async iterable) gets its first answer.
+   * @lastreviewed null
    */
   public async csrfFetch(
     url: string | URL,
@@ -93,6 +121,21 @@ export class SessionManager {
     retries = this.MAX_RETRY_ATTEMPTS
   ): Promise<Response> {
     url = new URL(url);
+    const response = await this.sendWithCsrf(url, options, retries);
+    if (!canSendTwice(options?.body) || !(await this.saysNotSignedIn(url, response))) {
+      return response;
+    }
+    await this.deleteSession(url.origin);
+    this.prompt.info("Session no longer signed in, signing in again...");
+    return await this.sendWithCsrf(url, options, retries);
+  }
+
+  /**
+   * One request with a CSRF token over the origin's session, signing in first when there is none, with the retries
+   * for a failed request. It does not read the answer's body: `csrfFetch` does.
+   * @lastreviewed null
+   */
+  private async sendWithCsrf(url: URL, options: RequestInit | undefined, retries: number): Promise<Response> {
     const origin = url.origin;
 
     const session = await this.getSession(origin);
@@ -142,13 +185,13 @@ export class SessionManager {
           await this.deleteSession(origin);
           this.prompt.info("Session expired/etc, attempting to re-authenticate...");
           await sleep((this.MAX_RETRY_ATTEMPTS + 1 - retries) * 1_000);
-          return await this.csrfFetch(url, options, retries - 1);
+          return await this.sendWithCsrf(url, options, retries - 1);
         }
         currentSession.lastCsrfToken = null;
         this.prompt.info(`Request didn't work, retrying... (${retries} attempts left)`);
         await this.deleteSession(origin);
         await sleep((this.MAX_RETRY_ATTEMPTS + 1 - retries) * 1_000);
-        return await this.csrfFetch(url, options, retries - 1);
+        return await this.sendWithCsrf(url, options, retries - 1);
       }
       throw e;
     }
@@ -244,6 +287,58 @@ export class SessionManager {
       } catch (e) {
         this.logger.warn("onLogin callback failed:", e instanceof Error ? e.message : String(e));
       }
+    }
+  }
+
+  /**
+   * Whether a `/gql` answer says the request ran with no signed-in user: any error whose `extensions.code` is
+   * `UNAUTHENTICATED`. The server answers that with HTTP 200, so the status alone never shows it. It happens when the
+   * server lost or ended the session behind a stored cookie (a pod restart, a token-bound session signed out): the
+   * server then hands out a new, anonymous session, and `processResponse` stores its cookie as if it were signed in.
+   * Reads a copy of the body, so the caller can still read the response. Anything that is not such an answer
+   * (another path, not JSON, another shape) is `false`. So is an answer whose error carries
+   * `extensions.sessionRefusal`: there the session is still signed in and the server's access gate refused it (a
+   * locked organization, an address filter, a credential to renew), so a new sign-in would be refused the same way
+   * and would hide the server's reason from the caller.
+   * @lastreviewed null
+   */
+  private async saysNotSignedIn(url: URL, response: Response): Promise<boolean> {
+    if (url.pathname !== ApiEndpoints.GQL || !response.ok) {
+      return false;
+    }
+    try {
+      const body: unknown = await response.clone().json();
+      if (typeof body !== "object" || body === null || !("errors" in body) || !Array.isArray(body.errors)) {
+        return false;
+      }
+      // A field that answered ran: sending the document again would run it twice.
+      const data: unknown = "data" in body ? body.data : null;
+      if (data !== null && data !== undefined) {
+        if (typeof data !== "object" || Object.values(data).some((field) => field !== null)) {
+          return false;
+        }
+      }
+      if (body.errors.length === 0) {
+        return false;
+      }
+      for (const error of body.errors as unknown[]) {
+        if (typeof error !== "object" || error === null || !("extensions" in error)) {
+          return false;
+        }
+        const extensions: unknown = error.extensions;
+        if (
+          typeof extensions !== "object" ||
+          extensions === null ||
+          !("code" in extensions) ||
+          extensions.code !== GQL_UNAUTHENTICATED ||
+          "sessionRefusal" in extensions
+        ) {
+          return false;
+        }
+      }
+      return true;
+    } catch {
+      return false;
     }
   }
 

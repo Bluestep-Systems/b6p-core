@@ -438,6 +438,7 @@ export class GitSiteService {
    * The body is read before the status: the platform sends its GraphQL errors with a non-200 status too, and those
    * are the platform's answer, not a transport failure.
    * @param retries Passed to the session manager's retrying fetch; `0` for a request that must not be repeated
+   * after a failure (`csrfFetch` still sends once more a request the server refused as anonymous: it did not run)
    * @throws Err.GitSiteOperationError with the platform's messages and codes on any GraphQL error, and with this
    * client's own diagnosis on a 200 that is no GraphQL answer
    * @throws Err.GitSiteHttpError on a non-OK answer that carries no GraphQL errors
