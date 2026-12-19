@@ -7,6 +7,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-18
+
 ### Added
 
 - Tenant secrets (ClickUp 1k5g91bw19a): `core.secrets` (`SecretsService`) over a tenant's `/api/v1/secrets`: projects
