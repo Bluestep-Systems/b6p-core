@@ -1,5 +1,6 @@
 import type { BuildState } from "./component/ComponentService";
 import type { GatewayMintedToken } from "./types";
+import type { SecretsErrorCode } from "./secrets/SecretsTypes";
 
 /**
  * Centralized error namespace containing all custom error types used throughout the application.
@@ -1966,6 +1967,223 @@ export namespace Err {
     ) {
       super(`The platform answered HTTP ${status} with no GraphQL answer` + (bodyStart ? `: ${bodyStart}` : ""));
       this.name = "GitSiteHttpError";
+    }
+  }
+
+  // Tenant secrets Errors
+
+  /**
+   * What a {@link SecretsError} carries besides its message, for the consumer to build its own wording from.
+   * @lastreviewed null
+   */
+  export interface SecretsErrorDetail {
+    /** The HTTP status the tenant answered; `null` when nothing was answered (or the refusal is this client's). @lastreviewed null */
+    status?: number | null;
+    /** The contract's error code; `null` when the answer carried none this client knows. @lastreviewed null */
+    code?: SecretsErrorCode | null;
+    /** The project asked about, redacted of token shapes; `null` when none. @lastreviewed null */
+    project?: string | null;
+    /** The secret asked about, redacted of token shapes; `null` when none. @lastreviewed null */
+    secretName?: string | null;
+  }
+
+  /**
+   * Base class for failures of the tenant secrets surface (`core.secrets`). No message or field ever holds a secret
+   * value or the stored token; a project or secret name is redacted of token shapes before it is put in either.
+   * @lastreviewed null
+   */
+  export class SecretsError extends Error {
+    /** The HTTP status, or `null`. @lastreviewed null */
+    readonly status: number | null;
+    /** The contract's error code, or `null`. @lastreviewed null */
+    readonly code: SecretsErrorCode | null;
+    /** The project asked about, or `null`. @lastreviewed null */
+    readonly project: string | null;
+    /** The secret asked about, or `null`. @lastreviewed null */
+    readonly secretName: string | null;
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message);
+      this.name = "SecretsError";
+      this.status = detail.status ?? null;
+      this.code = detail.code ?? null;
+      this.project = detail.project ?? null;
+      this.secretName = detail.secretName ?? null;
+    }
+  }
+
+  /**
+   * The tenant has not switched tenant secrets on (`NOT_ENABLED`).
+   * @lastreviewed null
+   */
+  export class SecretsNotEnabledError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsNotEnabledError";
+    }
+  }
+
+  /**
+   * The project, secret or grant does not exist, or the caller may not see it (`NOT_FOUND`).
+   * @lastreviewed null
+   */
+  export class SecretsNotFoundError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsNotFoundError";
+    }
+  }
+
+  /**
+   * The secret exists but holds no value here, as after an org copy, which carries structure only (`NOT_SET`).
+   * @lastreviewed null
+   */
+  export class SecretsNotSetError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsNotSetError";
+    }
+  }
+
+  /**
+   * The caller's grants do not allow the operation (`FORBIDDEN`).
+   * @lastreviewed null
+   */
+  export class SecretsForbiddenError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsForbiddenError";
+    }
+  }
+
+  /**
+   * The stored token lacks the scope the operation needs (`SCOPE_MISSING`): `secrets:read` to read,
+   * `secrets:write` for anything else, even for a token that holds `mcp`.
+   * @lastreviewed null
+   */
+  export class SecretsScopeMissingError extends SecretsError {
+    constructor(
+      message: string,
+      /** The scope the operation needs. @lastreviewed null */
+      public readonly scope: string,
+      detail: SecretsErrorDetail = {}
+    ) {
+      super(message, detail);
+      this.name = "SecretsScopeMissingError";
+    }
+  }
+
+  /**
+   * The tenant key a value was encrypted with is missing, retired past use or revoked (`KEY_MISSING`).
+   * @lastreviewed null
+   */
+  export class SecretsKeyMissingError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsKeyMissingError";
+    }
+  }
+
+  /**
+   * The tenant refused the request as malformed (`INVALID`).
+   * @lastreviewed null
+   */
+  export class SecretsInvalidError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsInvalidError";
+    }
+  }
+
+  /**
+   * The change conflicts with what is there, such as removing a project that still holds secrets (`CONFLICT`).
+   * @lastreviewed null
+   */
+  export class SecretsConflictError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsConflictError";
+    }
+  }
+
+  /**
+   * The value is over the tenant's size limit (`TOO_LARGE`).
+   * @lastreviewed null
+   */
+  export class SecretsTooLargeError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsTooLargeError";
+    }
+  }
+
+  /**
+   * No secrets-only token is stored (`secrets-token-missing`; nothing was sent), or the tenant did not accept it
+   * (`token-invalid`, a 401). The platform token is never used in its place.
+   * @lastreviewed null
+   */
+  export class SecretsAuthError extends SecretsError {
+    constructor(
+      message: string,
+      /** Why. @lastreviewed null */
+      public readonly reason: "secrets-token-missing" | "token-invalid",
+      detail: SecretsErrorDetail = {}
+    ) {
+      super(message, detail);
+      this.name = "SecretsAuthError";
+    }
+  }
+
+  /**
+   * An argument was refused before anything was sent: a project or secret name outside the contract's form, a
+   * malformed reference, a value that is not UTF-8. The refused text is never quoted: it may be a pasted secret.
+   * @lastreviewed null
+   */
+  export class SecretsArgumentError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsArgumentError";
+    }
+  }
+
+  /**
+   * The tenant origin is not one the token may be sent to (not https, plain http off loopback, credentials in the
+   * URL, not a URL). Nothing was sent.
+   * @lastreviewed null
+   */
+  export class SecretsConfigError extends SecretsError {
+    constructor(message: string) {
+      super(message);
+      this.name = "SecretsConfigError";
+    }
+  }
+
+  /**
+   * The tenant could not be reached, did not answer in time, or answered a server error without a contract code.
+   * The outcome of a change is then unknown.
+   * @lastreviewed null
+   */
+  export class SecretsUnavailableError extends SecretsError {
+    constructor(message: string, detail: SecretsErrorDetail = {}) {
+      super(message, detail);
+      this.name = "SecretsUnavailableError";
+    }
+  }
+
+  /**
+   * The tenant's answer is off the contract: a redirect (`redirect-refused`, never followed), a body that is not
+   * the expected JSON (`off-contract`), or a refusal without a code this client knows (`unknown-refusal`, which a
+   * server that predates tenant secrets answers too).
+   * @lastreviewed null
+   */
+  export class SecretsUnexpectedResponseError extends SecretsError {
+    constructor(
+      message: string,
+      /** Which way it is off the contract. @lastreviewed null */
+      public readonly reason: "redirect-refused" | "off-contract" | "unknown-refusal",
+      detail: SecretsErrorDetail = {}
+    ) {
+      super(message, detail);
+      this.name = "SecretsUnexpectedResponseError";
     }
   }
 }

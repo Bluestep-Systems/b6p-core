@@ -209,6 +209,17 @@ export namespace Gateway {
     export const TOKENS_SELF = "tokens:self";
     export const KB_REWRITE = "kb:rewrite";
     /**
+     * Reading a tenant's secrets over its `/api/v1/secrets` (checked by the tenant, not the gateway; off by default).
+     * @lastreviewed null
+     */
+    export const SECRETS_READ = "secrets:read";
+    /**
+     * Changing a tenant's secrets, projects and grants over its `/api/v1/secrets` (checked by the tenant; off by
+     * default).
+     * @lastreviewed null
+     */
+    export const SECRETS_WRITE = "secrets:write";
+    /**
      * Every scope name the gateway issues. A device sign-in's approval naming anything else is off-contract.
      * @lastreviewed null
      */
@@ -221,6 +232,8 @@ export namespace Gateway {
       REGISTRY_PUSH,
       MCP,
       TOKENS_SELF,
+      SECRETS_READ,
+      SECRETS_WRITE,
     ];
   }
 }

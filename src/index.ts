@@ -114,6 +114,27 @@ export { SchemaService } from "./schema/SchemaService";
 export type { SchemaContext } from "./schema/SchemaContext";
 export type { SchemaGenerateOptions, SchemaTestOptions, SchemaTestThenApplyResult } from "./schema/SchemaService";
 
+// ─── Tenant secrets ──────────────────────────────────────────────────
+export { SecretsService, isSecretName, parseSecretRef } from "./secrets/SecretsService";
+export { SecretsClient, SecretsScopes, parseTenantOrigin, redactSent, secretsErrorFor } from "./secrets/SecretsClient";
+export type { SecretsClientOptions, SecretsSubject } from "./secrets/SecretsClient";
+export type { SecretsContext, SecretsFetch } from "./secrets/SecretsContext";
+export { PersistedSecretsTokenStore, SECRETS_TOKEN_KEY } from "./secrets/SecretsTokenStore";
+export type { SecretsTokenStatus, SecretsTokenStore } from "./secrets/SecretsTokenStore";
+export { DEFAULT_SECRET_PROJECT } from "./secrets/SecretsTypes";
+export type {
+  ResolvedSecret,
+  SecretAccess,
+  SecretAddress,
+  SecretGrant,
+  SecretMetadata,
+  SecretPrincipalType,
+  SecretProject,
+  SecretProjectCreateRequest,
+  SecretSetRequest,
+  SecretsErrorCode,
+} from "./secrets/SecretsTypes";
+
 // ─── Gateway (web-global) ────────────────────────────────────────────
 export { GatewayService } from "./gateway/GatewayService";
 export type { GatewayMcpCheck, GatewayMcpProblem, GatewayMcpTokenInfo } from "./gateway/GatewayService";
@@ -278,6 +299,8 @@ export type { UpdateInfo, GithubRelease, ClientInfo, UpdateServiceConfig } from 
 // ─── Test utilities (still in core because they're vscode-free) ──────
 export { MockFileSystem } from "./testing/MockFileSystem";
 export { FakeGateway } from "./testing/FakeGateway";
+export { FakeSecretsTenant } from "./testing/FakeSecretsTenant";
+export type { FakeSecretsRequest } from "./testing/FakeSecretsTenant";
 export type {
   FakeGatewayDeviceApproval,
   FakeGatewayDeviceLogin,

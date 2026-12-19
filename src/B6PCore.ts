@@ -28,6 +28,8 @@ import { GatewayService } from "./gateway/GatewayService";
 import { SchemaService } from "./schema/SchemaService";
 import { ComponentService } from "./component/ComponentService";
 import { GitSiteService } from "./gitsite/GitSiteService";
+import { SecretsService } from "./secrets/SecretsService";
+import { PersistedSecretsTokenStore, type SecretsTokenStore } from "./secrets/SecretsTokenStore";
 import type { GatewaySignInStore, GatewayTokenSource, GatewayTokenStore } from "./providers";
 import { Gateway } from "./constants/Gateway";
 import { SettingsKeys } from "./constants/SettingsKeys";
@@ -222,6 +224,20 @@ export class B6PCore {
   readonly gitSite: GitSiteService;
 
   /**
+   * Tenant secrets over a tenant's `/api/v1/secrets`: projects, secrets and grants, with the secrets-only token (a
+   * second stored token, never the platform token) sent as the bearer on every request, never the session cookie, so
+   * its `secrets:read` / `secrets:write` scopes are checked on each call.
+   * @lastreviewed null
+   */
+  readonly secrets: SecretsService;
+
+  /**
+   * The secrets-only token's store, read only by {@link secrets}; kept here so {@link clearAll} forgets it too.
+   * @lastreviewed null
+   */
+  private readonly secretsTokenStore: SecretsTokenStore;
+
+  /**
    * b6p as git's credential helper: answer git for the gateway and the tenant hosts script pulls
    * reached, and set that up in (or take it out of) the user's global git config.
    * @lastreviewed null
@@ -328,6 +344,21 @@ export class B6PCore {
       fetchFn: bluestepFetch,
     });
 
+    // Tenant secrets take their own stored token (secrets scopes only) as the bearer on every request, never the
+    // platform token: whatever holds the everyday token (the gateway, an MCP client, git) cannot read secrets. The
+    // store is handed only to `core.secrets`; it compares a new value with the platform token (so that one is never
+    // stored as the secrets token) without ever giving the platform token to the subsystem. Never `SessionManager`
+    // (its cookie carries no scopes). The tenant origin is the caller's, per call, checked before the token is sent.
+    const auth = this.auth;
+    this.secretsTokenStore = new PersistedSecretsTokenStore(this.persistence, async (token) =>
+      auth instanceof BearerAuthProvider ? (await auth.storedToken()) === token : false
+    );
+    this.secrets = new SecretsService({
+      ...platform,
+      secretsTokenStore: this.secretsTokenStore,
+      fetchFn: bluestepFetch,
+    });
+
     // git's credential helper reads the same stored token the gateway does (never prompting) and
     // answers only the gateway's host and the recorded tenant hosts: those a script pull reached, and
     // those the gateway vouched for when git first asked about a *.bluestep.net site.
@@ -382,6 +413,7 @@ export class B6PCore {
     await this.clearPublicState();
     await this.sessionManager.clearAll();
     await this.auth.clear();
+    await this.secretsTokenStore.forget();
   }
 
   /**
