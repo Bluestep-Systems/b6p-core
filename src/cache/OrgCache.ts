@@ -291,6 +291,9 @@ export class OrgCache implements OrgCacheDisposable {
     if (this.orgCacheMap.has(u)) {
       const cacheElement = this.orgCacheMap.get(u);
       if (cacheElement && cacheElement.length > 0) {
+        // A host in use does not expire: the org may be one BlueHQ cannot look up again.
+        cacheElement[0].lastAccess = Date.now();
+        await this.orgCacheMap.set(u, cacheElement);
         return new URL(Http.Schemes.HTTPS + cacheElement[0].host);
       }
     }
@@ -341,8 +344,9 @@ export class OrgCache implements OrgCacheDisposable {
   }
 
   /**
-   * Keeps the host a script's own URL named, so a later lookup for its org does not ask BlueHQ. Only a host the cache
-   * can turn back into an address is kept (https, default port). A failure is logged and never thrown.
+   * Keeps the host a script's own URL named as the one {@link getAnyBaseUrl} answers for its org, before any host kept
+   * earlier. Only a host the cache can turn back into an address is kept (https, default port). A failure is logged and
+   * never thrown.
    * @lastreviewed null
    */
   public async rememberHost(u: string, url: URL): Promise<void> {
@@ -351,6 +355,12 @@ export class OrgCache implements OrgCacheDisposable {
     }
     try {
       await this.addHost(u, url);
+      const hosts = this.orgCacheMap.get(u) ?? [];
+      if (hosts.length > 0 && hosts[0].host !== url.hostname) {
+        const named = hosts.filter((element) => element.host === url.hostname);
+        const others = hosts.filter((element) => element.host !== url.hostname);
+        await this.orgCacheMap.set(u, [...named, ...others]);
+      }
     } catch (e) {
       this.logger.warn(redactTokenShapes(`The site address of ${u} could not be kept: ${String(e)}`));
     }

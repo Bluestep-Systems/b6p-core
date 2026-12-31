@@ -259,7 +259,9 @@ export type ScriptMetaData = {
   webdavId: string;
 
   /**
-   * The name of the script.
+   * The name of the script's local folder. It can differ from the script's name on the platform: characters a folder
+   * name cannot have are replaced (`localFolderName`), and a script renamed there keeps its folder.
+   * @lastreviewed null
    */
   scriptName: string;
 

@@ -18,7 +18,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the one the platform shows, and the stored metadata has the folder's name. A script already in a folder of another
   name keeps it, so nothing pulled before moves, and a script renamed on the platform no longer gets a second folder.
 - **A pull that is given a URL uses the site in it** (b6p-cli#48): reading `declarations/` no longer asks BlueHQ for a
-  site address, and the pull keeps the site for later (`OrgCache.rememberHost`). When a lookup is needed and fails,
+  site address, and the pull keeps the site for later (`OrgCache.rememberHost`): the site of the last pull is the one
+  used, and it does not expire while it is in use. When a lookup is needed and fails,
   `Err.BlueHqHelperEndpointError` carries BlueHQ's own message, not only the status.
 - **A site with no git service is found before the switch to git is offered** (b6p-cli#49): a pull or push of a script
   still on WebDAV first asks the site's `/git` address, without credentials. A 404 (no git forge configured there) throws

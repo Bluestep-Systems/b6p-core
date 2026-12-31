@@ -251,6 +251,30 @@ if (process.platform !== "win32") {
   });
 }
 
+if (process.platform !== "win32") {
+  test("with its metadata gone, `A: B` goes back to its own folder, not to another script's `A_ B`", async () => {
+    const s = setup({ name: "A: B" });
+    fs.mkdirSync(path.join(s.workspace, U, "A: B"), { recursive: true });
+    fs.mkdirSync(path.join(s.workspace, U, "A_ B"), { recursive: true });
+    await s.service.pull({ formulaUrl: s.url, workspacePath: s.workspace });
+    assert.ok(fs.existsSync(path.join(s.workspace, U, "A: B", "draft", "main.ts")));
+    assert.deepStrictEqual(fs.readdirSync(path.join(s.workspace, U, "A_ B")), []);
+  });
+}
+
+test("a script named like the folder of a renamed one is refused, with the folder's owner and the way out", async () => {
+  const persistence = memoryPersistence();
+  const first = setup({ name: "X", persistence });
+  await first.service.pull({ formulaUrl: first.url, workspacePath: first.workspace });
+  first.platform.name = "Y";
+  const second = setup({ name: "X", persistence, workspace: first.workspace });
+  assert.strictEqual(await second.service.pull({ formulaUrl: second.url, workspacePath: second.workspace }), null);
+  const said = second.said.errors.join("\n");
+  assert.match(said, new RegExp(`folder "X".*belongs to the script with webdavId ${first.webdavId}`));
+  assert.match(said, /Rename this script on the platform/);
+  assert.doesNotMatch(said, /report this issue|clearing/);
+});
+
 test("a script renamed on the platform is pulled into the folder it is already in, not a second one", async () => {
   const s = setup({ name: "Before" });
   await s.service.pull({ formulaUrl: s.url, workspacePath: s.workspace });
@@ -290,6 +314,36 @@ test("rememberHost: an https host is kept for later lookups; a host with a port,
   assert.deepStrictEqual(s.said.blueHq, []);
 });
 
+test("rememberHost: the host of the last pull is the one a lookup answers, before one kept earlier", async () => {
+  const s = setup();
+  await s.orgCache.rememberHost(U, new URL("https://copy.example.test/files/1/"));
+  await s.orgCache.rememberHost(U, new URL("https://live.example.test/files/1/"));
+  assert.strictEqual((await s.orgCache.getAnyBaseUrl(U)).href, "https://live.example.test/");
+  await s.orgCache.rememberHost(U, new URL("https://copy.example.test/files/1/"));
+  assert.strictEqual((await s.orgCache.getAnyBaseUrl(U)).href, "https://copy.example.test/");
+  assert.strictEqual(s.orgCache.map().get(U).length, 2);
+});
+
+test("a kept host in use does not expire: each lookup renews it", async () => {
+  const persistence = memoryPersistence();
+  const s = setup({ persistence });
+  const now = Date.now;
+  const day = 24 * 60 * 60 * 1000;
+  const start = now();
+  try {
+    await s.orgCache.rememberHost(U, new URL("https://org.example.test/files/1/"));
+    for (const days of [2, 4, 6]) {
+      Date.now = () => start + days * day;
+      // Each command is a new process: the cache is loaded, and swept, again.
+      const next = setup({ persistence });
+      assert.strictEqual((await next.orgCache.getAnyBaseUrl(U)).href, "https://org.example.test/", `day ${days}`);
+      assert.deepStrictEqual(next.said.blueHq, []);
+    }
+  } finally {
+    Date.now = now;
+  }
+});
+
 test("a BlueHQ lookup that fails carries BlueHQ's own message beside the status", async () => {
   const e = await failure(setup().orgCache.getAnyBaseUrl("U100009"));
   assert.ok(e instanceof Err.BlueHqHelperEndpointError);
@@ -322,6 +376,21 @@ for (const enableGit of [undefined, true]) {
     assert.deepStrictEqual(s.folders(), []);
   });
 }
+
+test("a push of a WebDAV script to a site with no git service is refused the same way", async () => {
+  const seen = [];
+  const s = setup({ repo: { mode: "WEBDAV" }, gitFetch: withoutForge(seen) });
+  const rootPath = path.join(s.workspace, U, "MyScript");
+  fs.mkdirSync(path.join(rootPath, "draft"), { recursive: true });
+  fs.writeFileSync(path.join(rootPath, "draft", "main.ts"), "export {};\n");
+  const before = stub.state.enableCalls;
+  const author = { name: "A", email: "a@example.test" };
+  const e = await failure(s.service.push({ targetUrl: s.url, rootPath, author }));
+  assert.ok(e instanceof GitServiceMissingError, `${e.name}: ${e.message}`);
+  assert.deepStrictEqual(s.said.questions, []);
+  assert.strictEqual(stub.state.enableCalls, before);
+  assert.deepStrictEqual(seen, [null], "one request, without the token");
+});
 
 test("a site that says it has no forge only when asked to switch gets the same error", async () => {
   const s = setup({ repo: { mode: "WEBDAV" } });

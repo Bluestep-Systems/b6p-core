@@ -209,7 +209,7 @@ export class ScriptService {
     await this.ctx.scriptMetadataStore.whenReady();
     const linked = this.ctx.scriptMetadataStore.findByWebdavId(U, parser.webDavId)?.scriptName;
     const earlierRule = (await parser.getPlatformName()).replace(/[/\\]/g, "_");
-    for (const candidate of [linked, name, earlierRule]) {
+    for (const candidate of [linked, earlierRule, name]) {
       if (
         candidate &&
         !/^\.\.?$/.test(candidate) &&
@@ -378,20 +378,10 @@ export class ScriptService {
     await this.ctx.scriptMetadataStore.whenReady();
     const conflictingEntry = this.ctx.scriptMetadataStore.findByScriptName(U, scriptName);
     if (conflictingEntry && conflictingEntry.webdavId !== parser.webDavId) {
-      const platformName = await parser.getPlatformName();
-      if (platformName !== scriptName) {
-        this.ctx.prompt.error(
-          `Pull aborted: the script "${platformName}" (webdavId ${parser.webDavId}) goes into the folder ` +
-            `"${scriptName}", which already belongs to the script with webdavId ${conflictingEntry.webdavId}. ` +
-            `Rename one of the two on the platform.`
-        );
-        return null;
-      }
       this.ctx.prompt.error(
-        `Pull aborted: the server returned script name "${scriptName}" for webdavId ${parser.webDavId}, ` +
-          `but that name is already linked locally to webdavId ${conflictingEntry.webdavId}. ` +
-          `Proceeding would overwrite the wrong directory. ` +
-          `Please report this issue — try pulling again or clearing your local metadata.`
+        `Pull aborted: the script "${await parser.getPlatformName()}" (webdavId ${parser.webDavId}) goes into the ` +
+          `folder "${scriptName}", which already belongs to the script with webdavId ${conflictingEntry.webdavId}. ` +
+          `Nothing was changed. Rename this script on the platform, then pull it again.`
       );
       return null;
     }
