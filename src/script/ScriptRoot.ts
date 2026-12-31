@@ -13,6 +13,17 @@ import { TsConfig } from "./TsConfig";
 import type { ScriptContext } from "./ScriptContext";
 
 /**
+ * A script whose folder does not say which it is: its folder is not under `U######/<script>`, so the org and the script
+ * come from its git clone instead.
+ * @lastreviewed null
+ */
+export interface KnownScript {
+  readonly rootPath: string;
+  readonly U: string;
+  readonly webdavId: string;
+}
+
+/**
  * Object representing the root of an individual script on the filesystem.
  *
  * This originally was the webdavid root file.
@@ -28,9 +39,10 @@ export class ScriptRoot {
 
   constructor(
     public readonly uri: B6PUri,
-    public readonly ctx: ScriptContext
+    public readonly ctx: ScriptContext,
+    public readonly known?: KnownScript
   ) {
-    this.parser = new DownstairsPathParser(uri.fsPath);
+    this.parser = new DownstairsPathParser(uri.fsPath, known);
     const shavedName = this.parser.getShavedName();
     this.rootUri = B6PUri.fromFsPath(shavedName).asDirectory();
     this._orgWorker = null;
@@ -58,11 +70,22 @@ export class ScriptRoot {
   }
 
   private getUFromPath(): string {
-    return path.basename(this.getOrgUri().fsPath);
+    return this.parser.U;
   }
 
   private getScriptNameFromPath(): string {
     return path.basename(this.rootUri.fsPath);
+  }
+
+  /**
+   * The stored metadata: by the folder's name, or by the script itself when its folder does not say which it is.
+   * @lastreviewed null
+   */
+  private findEntry(): ScriptMetaData | undefined {
+    const store = this.ctx.scriptMetadataStore;
+    return this.known
+      ? store.findByWebdavId(this.known.U, this.known.webdavId)
+      : store.findByScriptName(this.getUFromPath(), this.getScriptNameFromPath());
   }
 
   public async modifyMetaData(callBack?: (meta: ScriptMetaData) => void): Promise<ScriptMetaData> {
@@ -70,7 +93,7 @@ export class ScriptRoot {
     const pathU = this.getUFromPath();
     const pathScriptName = this.getScriptNameFromPath();
 
-    let entry = this.ctx.scriptMetadataStore.findByScriptName(pathU, pathScriptName);
+    let entry = this.findEntry();
 
     if (!entry) {
       if (this.scriptParser !== null) {
@@ -90,8 +113,13 @@ export class ScriptRoot {
             throw new Err.FileReadError("Missing scriptKey");
           })();
 
-        // The folder's name, not the one the platform's name would give: the entry is looked up by the folder.
-        entry = { scriptName: pathScriptName, U, webdavId, pushPullRecords: [], scriptKey };
+        // The folder's name, not the one the platform's name would give: the entry is looked up by the folder. A folder
+        // that is not looked up by name takes none, so it stays free for a script that is pulled under it.
+        const scriptName = this.known ? "" : pathScriptName;
+        // The script is in another folder too (a second workspace): there is one entry per script, and its records, by
+        // full path, stay true for that folder.
+        const pushPullRecords = this.ctx.scriptMetadataStore.findByWebdavId(U, webdavId)?.pushPullRecords ?? [];
+        entry = { scriptName, U, webdavId, pushPullRecords, scriptKey };
       } else {
         throw new Err.InvalidStateError(
           `No metadata found for script "${pathScriptName}" in org "${pathU}" and no parser available to create it.`
@@ -113,9 +141,7 @@ export class ScriptRoot {
 
   public async getMetaData(): Promise<ScriptMetaData | null> {
     await this.ctx.scriptMetadataStore.whenReady();
-    const pathU = this.getUFromPath();
-    const pathScriptName = this.getScriptNameFromPath();
-    return this.ctx.scriptMetadataStore.findByScriptName(pathU, pathScriptName) || null;
+    return this.findEntry() ?? null;
   }
 
   public async modifyGitIgnore(callBack?: (currentContents: string[]) => void): Promise<string[]> {

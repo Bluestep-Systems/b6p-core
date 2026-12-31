@@ -200,6 +200,7 @@ export class ScriptFile extends ScriptNode {
    * left untouched so `audit` keeps reporting the divergence.
    *
    * @param opts.overwriteLocal platform copy wins even over local edits (caller has confirmed intent)
+   * @param opts.keepUnrecorded a local file nothing is recorded about is kept too, when it differs
    * @param opts.onLocalKept called instead of the per-file warning when the guard keeps a local file,
    *   so a batch caller (pull) can aggregate into one summary
    * @returns Response object with status 418 if file is in .gitignore, otherwise the actual HTTP response
@@ -210,7 +211,7 @@ export class ScriptFile extends ScriptNode {
    */
   public async download(
     parser?: ScriptUrlParser,
-    opts?: { overwriteLocal?: boolean; onLocalKept?: (fsPath: string) => void }
+    opts?: { overwriteLocal?: boolean; keepUnrecorded?: boolean; onLocalKept?: (fsPath: string) => void }
   ): Promise<Response> {
     const ignore = await super.isInGitIgnore();
     if (ignore) {
@@ -289,13 +290,17 @@ export class ScriptFile extends ScriptNode {
    * "no record" as a local edit would make a first pull on such a machine write
    * nothing at all. Only a recorded last-sync hash that no longer matches the
    * local content — a genuine local edit — keeps the local copy.
+   * `keepUnrecorded` keeps such a file: for one that may never have been the script's.
    *
    * @param incomingHash SHA-512 (hex) of the fetched platform content
    * @param opts.overwriteLocal caller-confirmed intent to take the platform copy
    * @returns `true` when writing may proceed, `false` when the local copy must be kept
    * @lastreviewed null
    */
-  private async shouldOverwriteLocal(incomingHash: string, opts?: { overwriteLocal?: boolean }): Promise<boolean> {
+  private async shouldOverwriteLocal(
+    incomingHash: string,
+    opts?: { overwriteLocal?: boolean; keepUnrecorded?: boolean }
+  ): Promise<boolean> {
     if (opts?.overwriteLocal) {
       return true;
     }
@@ -308,7 +313,7 @@ export class ScriptFile extends ScriptNode {
     }
     const lastVerifiedHash = await this.getLastVerifiedHash();
     if (lastVerifiedHash === null) {
-      return true;
+      return opts?.keepUnrecorded !== true;
     }
     return localHash === lastVerifiedHash;
   }

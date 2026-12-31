@@ -881,6 +881,73 @@ export namespace Err {
     }
   }
 
+  /**
+   * A script was named by its id alone, with nothing that says which site it is on.
+   * @lastreviewed null
+   */
+  export class ScriptSiteMissingError extends UrlParsingError {
+    constructor(readonly id: string) {
+      super(`${id} is a script's id, which does not say which site the script is on`);
+      this.name = "ScriptSiteMissingError";
+    }
+  }
+
+  /**
+   * A local path is in no script's folder. Nothing was sent or changed.
+   * @lastreviewed null
+   */
+  export class ScriptFolderNotFoundError extends Error {
+    constructor(readonly path: string) {
+      super(
+        `${path} is not in a script's folder. Expected a git clone of a script's draft, in any folder, or a path like ` +
+          `U######/<script>/draft`
+      );
+      this.name = "ScriptFolderNotFoundError";
+    }
+  }
+
+  /**
+   * A script's folder holds a clone of another script than the folder is for: another id, or the same id in another
+   * org. Nothing was sent or changed.
+   * @lastreviewed null
+   */
+  export class ScriptMismatchError extends Error {
+    /**
+     * @param cloned The clone URL of the script the folder's git clone is of
+     * @param recorded What the folder is for: the script pulled into it and its org, or the org alone
+     * @lastreviewed null
+     */
+    constructor(
+      readonly path: string,
+      readonly cloned: string,
+      readonly recorded: string
+    ) {
+      super(`The git clone in ${path} is of ${cloned}, but the folder is for ${recorded}. Nothing was changed`);
+      this.name = "ScriptMismatchError";
+    }
+  }
+
+  /**
+   * The site a script's git clone names could not be read, so it cannot be told which org the clone is of: the site is
+   * down, or its address changed. Nothing was sent to another address or changed.
+   * @lastreviewed null
+   */
+  export class ScriptSiteUnreachableError extends Error {
+    /**
+     * @param path The clone
+     * @param cloned The clone URL of the script it is of
+     * @lastreviewed null
+     */
+    constructor(
+      readonly path: string,
+      readonly cloned: string,
+      reason: string
+    ) {
+      super(`The site of the git clone in ${path} (${cloned}) could not be read. Nothing was changed. ${reason}`);
+      this.name = "ScriptSiteUnreachableError";
+    }
+  }
+
   // Gateway (web-global) errors
 
   /**

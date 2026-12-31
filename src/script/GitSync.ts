@@ -18,9 +18,11 @@ import {
   type GitIdentity,
 } from "@bluestep-systems/b6p-core-bsjs-git";
 import { FolderNames, SpecialFiles } from "../constants";
+import { parseCloneOrigin, type ScriptRepoAddress } from "../data/ScriptAddress";
 import type { ScriptKey } from "../data/ScriptKey";
 import { Err } from "../Err";
 import type { ScriptContext } from "./ScriptContext";
+import { scriptRootOf } from "./ScriptShape";
 
 /**
  * The `origin` branch of the platform's draft, as `ScriptRepo` resolves it.
@@ -166,6 +168,23 @@ export class GitServiceMissingError extends Error {
 }
 
 /**
+ * Thrown when a clone made with git, not by b6p, has files whose line endings were converted: by git when it checked them
+ * out, or by an editor.
+ * Nothing was sent or changed.
+ * @lastreviewed null
+ */
+export class GitLineEndingsError extends Error {
+  constructor(readonly paths: string[]) {
+    super(
+      `The line endings of ${paths.length} file(s) in this clone were converted, by git when it checked them out or by ` +
+        `an editor, and b6p works on the exact files (nothing was changed):\n\n${paths.slice(0, 10).join("\n")}` +
+        (paths.length > 10 ? `\n…and ${paths.length - 10} more` : "")
+    );
+    this.name = "GitLineEndingsError";
+  }
+}
+
+/**
  * The slice of Node's `fs.promises` this module uses on the git working tree.
  * @lastreviewed null
  */
@@ -176,7 +195,7 @@ interface FsPromises {
   mkdtemp(prefix: string): Promise<string>;
   readdir(p: string): Promise<string[]>;
   stat(p: string): Promise<{ isDirectory(): boolean }>;
-  lstat(p: string): Promise<{ isDirectory(): boolean; isSymbolicLink(): boolean }>;
+  lstat(p: string): Promise<{ isDirectory(): boolean; isSymbolicLink(): boolean; uid?: number }>;
   rename(from: string, to: string): Promise<void>;
   rm(p: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>;
 }
@@ -387,6 +406,7 @@ function sha512Hex(bytes: Uint8Array): string {
 function normalizeRepoUrl(url: string): string {
   return url
     .trim()
+    .replace(/^(https?:\/\/)[^/@]*@/i, "$1")
     .replace(/\/+$/, "")
     .replace(/\.git$/, "")
     .toLowerCase();
@@ -414,6 +434,66 @@ export async function openRepo(target: DraftTarget, dir: string, author?: GitIde
  */
 export async function isGitWorkingTree(ctx: ScriptContext, draftPath: string): Promise<boolean> {
   return new WorkTreeFiles(ctx).exists(path.join(draftPath, GIT_DIR));
+}
+
+/**
+ * The script whose repo is cloned in `dir`, from the clone's `origin`, or `null` when `dir` holds no clone of a script.
+ * Reads the clone's config file and nothing else.
+ * @lastreviewed null
+ */
+export async function clonedScriptAt(ctx: ScriptContext, dir: string): Promise<ScriptRepoAddress | null> {
+  // A folder above the script may not be readable; it is no clone b6p can use then.
+  const origin = await readOriginUrl(new WorkTreeFiles(ctx), dir).catch(() => undefined);
+  return origin === undefined ? null : parseCloneOrigin(origin);
+}
+
+/**
+ * Whether the git folder in `dir` belongs to another user of this computer, who then decides what its `origin` says (git
+ * itself refuses such a repository). Always `false` on Windows, where Node gives no owner.
+ * @lastreviewed null
+ */
+export async function isOthersClone(ctx: ScriptContext, dir: string): Promise<boolean> {
+  const user = process.getuid?.();
+  if (user === undefined || !("promises" in ctx.gitFs)) {
+    return false;
+  }
+  const { uid } = await (ctx.gitFs.promises as unknown as FsPromises).lstat(path.join(dir, GIT_DIR));
+  return uid !== undefined && uid !== user;
+}
+
+/**
+ * Refuses a clone git itself made with converted line endings (`core.autocrlf`, the default of Git for Windows): b6p
+ * works on the exact bytes, so every converted file would read as edited, and a push would store the converted ones.
+ * Only a clone b6p has not worked in yet is looked at; the ones it makes are never converted.
+ * @throws {GitLineEndingsError} when a file has converted line endings only, or every line of it does (an edited one),
+ *   and the clone's own draft commit has none
+ * @lastreviewed null
+ */
+async function requireUnconverted(repo: ScriptRepo, files: WorkTreeFiles, draftPath: string): Promise<void> {
+  const exclude = await files.readOptional(draftPath, path.join(draftPath, GIT_DIR, "info", "exclude"));
+  if (exclude && Buffer.from(exclude).includes(EXCLUDE_BEGIN)) {
+    return;
+  }
+  if ((await repo.currentBranch()) !== DRAFT_BRANCH) {
+    return;
+  }
+  const converted: string[] = [];
+  for (const { path: relative } of await repo.listTree(DRAFT_BRANCH)) {
+    const local = await files.readOptional(draftPath, absolute(draftPath, relative));
+    if (!local || !Buffer.from(local).includes("\r\n")) {
+      continue;
+    }
+    const committed = Buffer.from(await repo.readFile(DRAFT_BRANCH, relative));
+    const text = Buffer.from(local).toString("latin1");
+    const unconverted = Buffer.from(text.replace(/\r\n/g, "\n"), "latin1");
+    const everyLine = committed.includes("\n") && !/(^|[^\r])\n/.test(text);
+    if (!committed.includes("\r") && (everyLine || sameBytes(unconverted, committed))) {
+      converted.push(relative);
+    }
+  }
+  if (converted.length > 0) {
+    throw new GitLineEndingsError(converted);
+  }
 }
 
 async function readOriginUrl(files: WorkTreeFiles, draftPath: string): Promise<string | undefined> {
@@ -459,14 +539,20 @@ export function legacyIgnoreRulesForDraft(rootGitignore: string): string[] {
  * @param scriptRoot The script root whose `.gitignore` the rules come from
  * @lastreviewed null
  */
-async function ensureLocalExcludes(files: WorkTreeFiles, repoDir: string, scriptRoot: string): Promise<void> {
+async function ensureLocalExcludes(
+  files: WorkTreeFiles,
+  repoDir: string,
+  scriptRoot: string | undefined
+): Promise<void> {
   const exclude = path.join(repoDir, GIT_DIR, "info", "exclude");
   const existing = await files.readOptional(repoDir, exclude);
   const text = existing ? Buffer.from(existing).toString("utf8") : "";
   const begin = text.indexOf(EXCLUDE_BEGIN);
   const end = text.indexOf(EXCLUDE_END);
   const kept = begin >= 0 && end > begin ? text.slice(0, begin) + text.slice(end + EXCLUDE_END.length) : text;
-  const rootRules = await files.readOptional(scriptRoot, path.join(scriptRoot, SpecialFiles.GITIGNORE));
+  const rootRules = scriptRoot
+    ? await files.readOptional(scriptRoot, path.join(scriptRoot, SpecialFiles.GITIGNORE))
+    : undefined;
   const rules = [
     ...LOCAL_EXCLUDES,
     ...(rootRules ? legacyIgnoreRulesForDraft(Buffer.from(rootRules).toString("utf8")) : []),
@@ -675,7 +761,7 @@ async function pullDraftInner(
   tracker: SwitchTracker
 ): Promise<DraftPullOutcome> {
   const { ctx, draftPath } = target;
-  const scriptRoot = path.dirname(draftPath);
+  const scriptRoot = (await scriptRootOf(ctx, draftPath)) ?? undefined;
   const overwrite = new Set(options.overwrite ?? []);
   const keptLocalPaths: string[] = [];
   let switchedToGit = false;
@@ -684,6 +770,7 @@ async function pullDraftInner(
   if (hasGit) {
     // Before any prompt or file write, as a push does.
     await repo.requireByteExact();
+    await requireUnconverted(repo, files, draftPath);
   }
 
   if (!hasGit) {
@@ -833,6 +920,7 @@ export async function auditDraft(target: DraftTarget): Promise<DraftAudit | unde
   }
   try {
     const repo = await openRepo(target, draftPath);
+    await requireUnconverted(repo, files, draftPath);
     await repo.fetch();
     const remote = await remoteDraftOf(repo);
     const audit: { missingLocally: string[]; changed: string[] } = { missingLocally: [], changed: [] };
@@ -1177,13 +1265,14 @@ async function pushDraftInner(
   tracker: SwitchTracker
 ): Promise<DraftPushOutcome> {
   const { ctx, draftPath } = target;
-  const scriptRoot = path.dirname(draftPath);
+  const scriptRoot = (await scriptRootOf(ctx, draftPath)) ?? undefined;
   const probe = await openRepo(target, draftPath, options.author);
 
   const hasGit = await files.exists(path.join(draftPath, GIT_DIR));
   if (hasGit) {
     // Before any prompt or file write: the commit would refuse this clone only after the working tree changed.
     await probe.requireByteExact();
+    await requireUnconverted(probe, files, draftPath);
   }
   const origin = hasGit ? await readOriginUrl(files, draftPath) : undefined;
   const boundHere = origin !== undefined && normalizeRepoUrl(origin) === normalizeRepoUrl(probe.url);

@@ -78,6 +78,7 @@ between the local filesystem and the platform (the draft over git, `declarations
 | `deploy`               | Multi-target deploy driven by a config file                            |
 | `getSetupUrl`          | Resolve a pulled script's web-UI setup page                            |
 | `deriveWorkspacePath`  | Recover the workspace folder from a path inside a script root          |
+| `workspaceOf`          | The same for a script in any folder layout, found by its git clone     |
 | `getFactory`           | The `ScriptFactory` for entering the script tree from a bare path      |
 
 `core.schema` ([`SchemaService`](src/schema/SchemaService.ts)) — declarative schema apply against one org

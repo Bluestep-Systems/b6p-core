@@ -1,16 +1,28 @@
 import * as path from "path";
 import { B6PUri } from "../B6PUri";
-import { DownstairsPathParser } from "../data/DownstairsPathParser";
+import { cloneUrlOf, filesUrlOf, parseScriptAddress, type ScriptRepoAddress } from "../data/ScriptAddress";
 import { ScriptUrlParser } from "../data/ScriptUrlParser";
 import type { BuildFastForward, DraftBuildRefusalReason, GitIdentity } from "@bluestep-systems/b6p-core-bsjs-git";
-import { FolderNames } from "../constants";
+import { FolderNames, SpecialFiles } from "../constants";
+import { OrgWorker } from "../data/OrgWorker";
+import { Err } from "../Err";
+import type { ScriptMetaData } from "../types";
 import type { PublishRefusal } from "./GitSync";
 import type { TypeCheckError } from "./ServerCompile";
 import type { SnapshotRefusal } from "../data/ServerVersion";
-import { auditDraft, draftFolderOf, GitSwitchDeclinedError, pullDraft, type DraftTarget } from "./GitSync";
+import {
+  auditDraft,
+  clonedScriptAt,
+  draftFolderOf,
+  GitSwitchDeclinedError,
+  pullDraft,
+  type DraftTarget,
+} from "./GitSync";
 import { executePush, legacySyncRecords, type BuildIncomplete, type PushResult } from "./push";
 import type { ScriptContext } from "./ScriptContext";
 import { ScriptFactory } from "./ScriptFactory";
+import { scriptPlaceOf, type ScriptPlace } from "./ScriptPlace";
+import { shapeOf } from "./ScriptShape";
 
 /**
  * Result returned by {@link ScriptService.audit}.
@@ -19,6 +31,35 @@ import { ScriptFactory } from "./ScriptFactory";
 export interface AuditResult {
   changedFiles: string[];
   baseUrl: string;
+}
+
+/**
+ * The folder a script is worked on in, once the script itself is known.
+ * @lastreviewed null
+ */
+interface ScriptFolderTarget {
+  readonly U: string;
+  /**
+   * The folder that holds `draft/` and `declarations/`; `null` for a clone of the draft alone.
+   * @lastreviewed null
+   */
+  readonly rootPath: string | null;
+  readonly draftPath: string;
+  /**
+   * Whether the folder is `<U######>/<script>`, where the stored metadata is looked up by the folder's name.
+   * @lastreviewed null
+   */
+  readonly inShape: boolean;
+}
+
+/**
+ * How the files of a folder's draft are listed to the user and named in `overwriteLocalPaths`.
+ * @lastreviewed null
+ */
+function draftPrefixOf(folder: ScriptFolderTarget): string {
+  return folder.rootPath === null
+    ? `${path.basename(folder.draftPath)}/`
+    : `${path.basename(folder.rootPath)}/${FolderNames.DRAFT}/`;
 }
 
 /**
@@ -222,38 +263,195 @@ export class ScriptService {
   }
 
   /**
-   * Derive the base WebDAV URL from a local file path by parsing the
-   * downstairs path structure and looking up stored metadata.
+   * The `files/` URL of what a caller typed: such a URL as it is, or a script's git clone URL or id looked up on its
+   * site. A user name or token in it is dropped: the answer may be logged.
+   * @param site The site an id alone is on
    * @lastreviewed null
    */
-  private async deriveBaseUrl(filePath: string): Promise<string | null> {
+  private async filesUrlFrom(address: string, site?: string): Promise<string> {
+    const repo = parseScriptAddress(address, site);
+    return repo ? filesUrlOf(repo, this.ctx.sessionManager) : address.replace(/^(\s*https?:\/\/)[^/]*@/i, "$1");
+  }
+
+  /**
+   * The org a site belongs to, from the org cache or asked of the site.
+   * @lastreviewed null
+   */
+  private async orgAt(origin: string): Promise<string> {
+    await this.ctx.orgCache.whenReady();
+    const site = new URL(origin);
+    return this.ctx.orgCache.findUCacheOnly(site) ?? (await this.askOrgOf(site));
+  }
+
+  private askOrgOf(site: URL): Promise<string> {
+    return new OrgWorker(site, (url, init) => this.ctx.sessionManager.plainFetch(url, init)).getU();
+  }
+
+  /**
+   * {@link orgAt} for the site a clone names.
+   * @throws an {@link Err.ScriptSiteUnreachableError} when that site does not answer
+   * @lastreviewed null
+   */
+  private async orgOfClone(repo: ScriptRepoAddress, draftPath: string): Promise<string> {
     try {
-      const sf = this.getFactory().createFile(B6PUri.fromFsPath(filePath));
-      return sf.getScriptRoot().getBaseWebDavUrlString();
-    } catch {
-      this.ctx.logger.warn(`Could not parse downstairs path: ${filePath}`);
-      return null;
+      return await this.orgAt(repo.origin);
+    } catch (error) {
+      throw new Err.ScriptSiteUnreachableError(draftPath, cloneUrlOf(repo), String(error));
     }
   }
 
   /**
+   * The place a path belongs to.
+   * @throws an {@link Err.ScriptFolderNotFoundError} when it is in no script's folder
+   * @lastreviewed null
+   */
+  private async placeOf(filePath: string): Promise<ScriptPlace> {
+    const place = await scriptPlaceOf(this.ctx, filePath);
+    if (!place) {
+      throw new Err.ScriptFolderNotFoundError(filePath);
+    }
+    return place;
+  }
+
+  /**
+   * The stored metadata of a place in the `<U######>/<script>` folders.
+   * @throws an {@link Err.ScriptMismatchError} when the place's clone is of another script, or of a script in another
+   *   org (an id is only unique in its org)
+   * @throws an {@link Err.ScriptSiteUnreachableError} when the clone's site cannot be asked for its org
+   * @lastreviewed null
+   */
+  private async recordedAt(place: ScriptPlace): Promise<ScriptMetaData | undefined> {
+    if (place.U === null || place.rootPath === null) {
+      return undefined;
+    }
+    const store = this.ctx.scriptMetadataStore;
+    await store.whenReady();
+    const recorded = store.findByScriptName(place.U, path.basename(place.rootPath));
+    if (place.repo) {
+      const recordedId = recorded?.scriptKey?.toCompoundId();
+      const clonedId = place.repo.key.toCompoundId();
+      if ((recordedId && recordedId !== clonedId) || (await this.orgOfClone(place.repo, place.draftPath)) !== place.U) {
+        throw new Err.ScriptMismatchError(
+          place.draftPath,
+          cloneUrlOf(place.repo),
+          recordedId ? `script ${recordedId} of ${place.U}` : `a script of ${place.U}`
+        );
+      }
+    }
+    return recorded;
+  }
+
+  /**
+   * The `files/` URL of the script at a place, or `null` when neither its clone nor the stored metadata names one. A
+   * clone's site is asked for the folder of its script: the metadata's folder number is never put on the clone's site.
+   * When that site does not answer, the org's other addresses are not tried: a push meant for a test site that is down
+   * must not land on the live one.
+   * @throws an {@link Err.ScriptSiteUnreachableError} when the clone's site does not answer
+   * @lastreviewed null
+   */
+  private async filesUrlAt(place: ScriptPlace): Promise<string | null> {
+    const recorded = await this.recordedAt(place);
+    if (place.repo) {
+      try {
+        return await filesUrlOf(place.repo, this.ctx.sessionManager);
+      } catch (error) {
+        // The org may have come from the cache. A site that answers has a reason of its own: a refusal, no sign-in.
+        try {
+          await this.askOrgOf(new URL(place.repo.origin));
+        } catch {
+          throw new Err.ScriptSiteUnreachableError(place.draftPath, cloneUrlOf(place.repo), String(error));
+        }
+        throw error;
+      }
+    }
+    if (!recorded) {
+      return null;
+    }
+    const site = await this.ctx.orgCache.getAnyBaseUrl(recorded.U);
+    return `${site.toString()}files/${recorded.webdavId}/`;
+  }
+
+  /**
+   * {@link filesUrlAt}, asking for an address when nothing names the script.
+   * @returns `null`, reported, when none is given
+   * @lastreviewed null
+   */
+  private async filesUrlAtOrAsk(place: ScriptPlace, question: string): Promise<string | null> {
+    const known = await this.filesUrlAt(place);
+    if (known) {
+      return known;
+    }
+    const typed = await this.ctx.prompt.inputBox({ prompt: question });
+    if (!typed) {
+      this.ctx.prompt.error("No formula URL provided");
+      return null;
+    }
+    return this.filesUrlFrom(typed);
+  }
+
+  /**
+   * The folder a command on a local path works in: the script's own when it is in the workspace, else the one it has,
+   * or would get, in that workspace. The folder is the script's own when the clone in it or the stored metadata says so.
+   * Being in the script's org is not enough: a pull into it would replace files that are nobody's copy of the script.
+   * @lastreviewed null
+   */
+  private async folderFor(
+    place: ScriptPlace,
+    parser: ScriptUrlParser,
+    workspacePath: string
+  ): Promise<ScriptFolderTarget> {
+    const U = await parser.getU();
+    const within = path.relative(path.resolve(workspacePath), place.draftPath);
+    const isTheScripts =
+      place.repo !== null || (place.U === U && (await this.recordedAt(place))?.webdavId === parser.webDavId);
+    if (isTheScripts && within.split(path.sep)[0] !== ".." && !path.isAbsolute(within)) {
+      return { U, rootPath: place.rootPath, draftPath: place.draftPath, inShape: place.U === U };
+    }
+    return this.workspaceFolder(parser, U, workspacePath);
+  }
+
+  private async workspaceFolder(
+    parser: ScriptUrlParser,
+    U: string,
+    workspacePath: string
+  ): Promise<ScriptFolderTarget> {
+    const rootPath = path.join(workspacePath, U, await this.folderNameOf(parser, U, workspacePath));
+    return { U, rootPath, draftPath: draftFolderOf(rootPath), inShape: true };
+  }
+
+  /**
    * Derive the workspace folder (parent of the org folder) from a file path
-   * inside a script root. Returns null if the path can't be parsed.
+   * inside a script root. Returns null if the path can't be parsed. Goes by the path's shape alone; {@link workspaceOf}
+   * also finds a script in other folders.
    * @lastreviewed null
    */
   deriveWorkspacePath(filePath: string): string | null {
-    try {
-      const sf = this.getFactory().createFile(B6PUri.fromFsPath(filePath));
-      return sf.getScriptRoot().getOrgUri().dirname.fsPath;
-    } catch {
+    const shape = shapeOf(filePath);
+    return shape ? path.dirname(path.dirname(shape.rootPath)) : null;
+  }
+
+  /**
+   * The workspace to give a command on a local path so that it works in the script's own folder: the parent of the
+   * org folder, or the folder around the script when it is in no org folder.
+   * @returns `null` when the path is in no script's folder, or in one that only has a `draft/` no script is known for
+   * @lastreviewed null
+   */
+  async workspaceOf(filePath: string): Promise<string | null> {
+    const place = await scriptPlaceOf(this.ctx, filePath);
+    if (!place || (place.repo === null && place.U === null)) {
       return null;
     }
+    const around = path.dirname(place.rootPath ?? place.draftPath);
+    return place.U === null ? around : path.dirname(around);
   }
 
   // ── Push / Pull ───────────────────────────────────────────────────
 
   /**
-   * Pushes the script at `rootPath` to its target (asked for when `targetUrl` is missing).
+   * Pushes the script at `rootPath` to its target (asked for when `targetUrl` is missing). `rootPath` is any folder with
+   * a `draft/` in it, or a git clone of a script's draft.
+   * @param opts.targetUrl The target's `files/` URL, git clone URL, or id. An id is looked up on `host`, or on the site
+   *   of the clone in `rootPath`
    * @param opts.overwrite Draft-relative paths whose overwrite the caller confirms up front, so
    *   the push doesn't ask about them; see {@link executePush}
    * @returns The push's outcome, or `null` when no target was given
@@ -263,6 +461,7 @@ export class ScriptService {
   async push(opts: {
     targetUrl?: string;
     rootPath: string;
+    host?: string;
     snapshot?: boolean;
     message?: string;
     overwrite?: string[];
@@ -275,11 +474,33 @@ export class ScriptService {
       this.ctx.prompt.error("No target formula URI provided");
       return null;
     }
+    const itself = await clonedScriptAt(this.ctx, opts.rootPath);
+    const inside = itself ? null : await clonedScriptAt(this.ctx, draftFolderOf(opts.rootPath));
+    return await this.pushTo(await this.filesUrlFrom(targetUrl, opts.host ?? (itself ?? inside)?.origin), {
+      ...opts,
+      ...(itself ? { draftPath: opts.rootPath } : {}),
+    });
+  }
+
+  private async pushTo(
+    targetUrl: string,
+    opts: {
+      rootPath: string;
+      draftPath?: string;
+      snapshot?: boolean;
+      message?: string;
+      overwrite?: string[];
+      author?: GitIdentity;
+      adoptUnbound?: boolean;
+      enableGit?: boolean;
+    }
+  ): Promise<PushResult> {
     this.ctx.logger.info(`Pushing script from ${opts.rootPath} to ${targetUrl}${opts.snapshot ? " (snapshot)" : ""}`);
     return await executePush({
       ctx: this.ctx,
       targetUrl,
       rootPath: opts.rootPath,
+      draftPath: opts.draftPath,
       snapshot: opts.snapshot ?? false,
       message: opts.message,
       overwrite: opts.overwrite,
@@ -289,6 +510,14 @@ export class ScriptService {
     });
   }
 
+  /**
+   * Pushes the script a local path belongs to: the one its git clone is of, else the one the stored metadata has for
+   * its folder, else the one whose address is typed when asked.
+   * @returns The push's outcome, or `null` when no address was given
+   * @throws an {@link Err.ScriptFolderNotFoundError} when the path is in no script's folder
+   * @throws an {@link Err.ScriptMismatchError} when the clone and the metadata name different scripts
+   * @lastreviewed null
+   */
   async pushCurrent(opts: {
     filePath: string;
     snapshot?: boolean;
@@ -298,30 +527,17 @@ export class ScriptService {
     enableGit?: boolean;
   }): Promise<PushResult | null> {
     this.ctx.logger.info(`Push current for file: ${opts.filePath}`);
-    const baseUrl = await this.deriveBaseUrl(opts.filePath);
-    if (!baseUrl) {
-      const url = await this.ctx.prompt.inputBox({
-        prompt: "Could not determine script URL. Paste the target formula URI:",
-      });
-      if (!url) {
-        return null;
-      }
-      // Derive rootPath from the file's path structure
-      const parser = new DownstairsPathParser(opts.filePath);
-      return await this.push({
-        targetUrl: url,
-        rootPath: parser.getShavedName(),
-        snapshot: opts.snapshot,
-        message: opts.message,
-        overwrite: opts.overwrite,
-        author: opts.author,
-        enableGit: opts.enableGit,
-      });
+    const place = await this.placeOf(opts.filePath);
+    const targetUrl = await this.filesUrlAtOrAsk(
+      place,
+      "Could not determine script URL. Paste the target formula URI:"
+    );
+    if (!targetUrl) {
+      return null;
     }
-    const parser = new DownstairsPathParser(opts.filePath);
-    return await this.push({
-      targetUrl: baseUrl,
-      rootPath: parser.getShavedName(),
+    return await this.pushTo(targetUrl, {
+      rootPath: place.rootPath ?? place.draftPath,
+      draftPath: place.draftPath,
       snapshot: opts.snapshot,
       message: opts.message,
       overwrite: opts.overwrite,
@@ -337,6 +553,8 @@ export class ScriptService {
    * publishing over WebDAV is switched to git first, which cannot be undone, after a confirmation), a later one
    * fetches and fast-forwards it. The generated `declarations/` folder is still read over WebDAV.
    *
+   * @param opts.formulaUrl The script's `files/` URL, its git clone URL, or its id
+   * @param opts.host The site an id alone is on
    * @param opts.overwriteLocalPaths `downstairsPath` entries (as returned by {@link audit}) for which the platform
    *   copy may overwrite even a locally-edited file. Scoped per file — never the whole tree — so a confirmation shown
    *   to the user covers exactly the files that can be force-overwritten and nothing more.
@@ -347,6 +565,7 @@ export class ScriptService {
    */
   async pull(opts: {
     formulaUrl?: string;
+    host?: string;
     workspacePath: string;
     overwriteLocalPaths?: string[];
     enableGit?: boolean;
@@ -357,12 +576,26 @@ export class ScriptService {
       this.ctx.prompt.error("No formula URL provided");
       return null;
     }
-    this.ctx.logger.info(`Pulling script from ${formulaUrl} into ${opts.workspacePath}`);
+    const filesUrl = await this.filesUrlFrom(formulaUrl, opts.host);
+    this.ctx.logger.info(`Pulling script from ${filesUrl} into ${opts.workspacePath}`);
 
-    const parser = this.createParser(formulaUrl);
-    const U = await parser.getU();
-    const scriptName = await this.folderNameOf(parser, U, opts.workspacePath);
-    const fetchedScriptObject = await parser.getScript(scriptName);
+    const parser = this.createParser(filesUrl);
+    return this.pullInto(await this.workspaceFolder(parser, await parser.getU(), opts.workspacePath), parser, opts);
+  }
+
+  /**
+   * {@link pull} into a folder that is already chosen. A clone of the draft alone gets its draft only: `declarations/`
+   * would land in a folder that is not the script's.
+   * @lastreviewed null
+   */
+  private async pullInto(
+    folder: ScriptFolderTarget,
+    parser: ScriptUrlParser,
+    opts: { overwriteLocalPaths?: string[]; enableGit?: boolean }
+  ): Promise<PullResult | null> {
+    const { U, rootPath, draftPath } = folder;
+    const scriptName = path.basename(rootPath ?? draftPath);
+    const fetchedScriptObject = rootPath === null ? [] : await parser.getScript(scriptName);
     if (!fetchedScriptObject) {
       this.ctx.logger.warn("fetchedScriptObject is null");
       return null;
@@ -376,7 +609,8 @@ export class ScriptService {
     // webdavId in local metadata, aborting here prevents overwriting the wrong
     // directory and corrupting both scripts.
     await this.ctx.scriptMetadataStore.whenReady();
-    const conflictingEntry = this.ctx.scriptMetadataStore.findByScriptName(U, scriptName);
+    const conflictingEntry = folder.inShape ? this.ctx.scriptMetadataStore.findByScriptName(U, scriptName) : undefined;
+    const script = await parser.getScriptBaseKey();
     if (conflictingEntry && conflictingEntry.webdavId !== parser.webDavId) {
       this.ctx.prompt.error(
         `Pull aborted: the script "${await parser.getPlatformName()}" (webdavId ${parser.webDavId}) goes into the ` +
@@ -385,11 +619,27 @@ export class ScriptService {
       );
       return null;
     }
+    const cloned = await clonedScriptAt(this.ctx, draftPath);
+    // The metadata has this very script for the folder, so a clone of the same id is of it when its site is gone.
+    const orgOfClone = (repo: ScriptRepoAddress) =>
+      this.orgOfClone(repo, draftPath).catch((error: unknown) => {
+        if (conflictingEntry && error instanceof Err.ScriptSiteUnreachableError) {
+          return U;
+        }
+        throw error;
+      });
+    if (cloned && (cloned.key.toCompoundId() !== script.toCompoundId() || (await orgOfClone(cloned)) !== U)) {
+      this.ctx.prompt.error(
+        `Pull aborted: the script "${await parser.getPlatformName()}" (${script.toCompoundId()}) goes into the folder ` +
+          `"${scriptName}", which holds a git clone of ${cloneUrlOf(cloned)}. Nothing was changed. ` +
+          `Move that folder, then pull again.`
+      );
+      return null;
+    }
 
     const factory = this.getFactory();
-    const rootPath = path.join(opts.workspacePath, U, scriptName);
-    const draftPath = draftFolderOf(rootPath);
-    const draftPrefix = `${scriptName}/${FolderNames.DRAFT}/`;
+    const known = folder.inShape || rootPath === null ? undefined : { rootPath, U, webdavId: parser.webDavId };
+    const draftPrefix = draftPrefixOf(folder);
     const draftOverwrite = (opts.overwriteLocalPaths ?? [])
       .filter((p) => p.startsWith(draftPrefix))
       .map((p) => p.slice(draftPrefix.length));
@@ -400,11 +650,12 @@ export class ScriptService {
 
     // The script's metadata (what `push`, `audit` and `getSetupUrl` resolve a script by) is written here, since the git
     // pull no longer touches it file by file.
-    const scriptRoot = factory.createScriptRoot(B6PUri.fromFsPath(rootPath).asDirectory());
-    scriptRoot.withParser(parser);
+    const scriptRoot =
+      rootPath === null ? null : factory.createScriptRoot(B6PUri.fromFsPath(rootPath).asDirectory(), known);
+    scriptRoot?.withParser(parser);
     const target: DraftTarget = {
       ctx: this.ctx,
-      script: await parser.getScriptBaseKey(),
+      script,
       baseUrl: `${parser.url.origin}/`,
       draftPath,
     };
@@ -434,7 +685,7 @@ export class ScriptService {
 
     const pullTasks = fetchedScriptObject.map((entry) => ({
       execute: async () => {
-        const ultimatePath = path.join(opts.workspacePath, U, entry.downstairsPath);
+        const ultimatePath = path.join(path.dirname(rootPath ?? draftPath), entry.downstairsPath);
         const isDirectory = ultimatePath.endsWith("/") || entry.downstairsPath.endsWith("/");
 
         if (isDirectory) {
@@ -447,7 +698,7 @@ export class ScriptService {
           // integrity verification, and `lastPulled` metadata tracking — all the
           // behaviour the previous inline fetch+writeFile loop was missing.
           const fileUri = B6PUri.fromFsPath(ultimatePath);
-          const fileRoot = factory.createScriptRoot(fileUri);
+          const fileRoot = factory.createScriptRoot(fileUri, known);
           fileRoot.withParser(parser);
           const file = factory.createFile(fileUri, fileRoot);
           // Make sure the parent directory exists before download writes the file.
@@ -457,6 +708,8 @@ export class ScriptService {
           }
           await file.download(parser, {
             overwriteLocal: opts.overwriteLocalPaths?.includes(entry.downstairsPath) ?? false,
+            // Outside the folders a pull makes, a `.gitignore` nothing is recorded about may be the user's own.
+            keepUnrecorded: !folder.inShape && path.basename(ultimatePath) === SpecialFiles.GITIGNORE,
             onLocalKept: (fsPath) => keptLocalPaths.push(fsPath),
           });
         }
@@ -474,7 +727,7 @@ export class ScriptService {
     await this.ctx.scriptMetadataStore.beginBatch();
     let pullSucceeded = false;
     try {
-      await scriptRoot.modifyMetaData();
+      await scriptRoot?.modifyMetaData();
       await this.ctx.progress.withProgress(pullTasks, {
         title: "Pulling Script...",
         cleanupMessage: "Cleaning up the downstairs folder...",
@@ -513,57 +766,75 @@ export class ScriptService {
     return { keptLocalPaths, switchedToGit };
   }
 
+  /**
+   * Pulls the script a local path belongs to (found as {@link pushCurrent} finds it) into its own folder, or into
+   * `workspacePath` when that folder is not in it.
+   * @throws an {@link Err.ScriptFolderNotFoundError} when the path is in no script's folder
+   * @throws an {@link Err.ScriptMismatchError} when the clone and the metadata name different scripts
+   * @lastreviewed null
+   */
   async pullCurrent(opts: {
     filePath: string;
     workspacePath: string;
     enableGit?: boolean;
   }): Promise<PullResult | null> {
-    const baseUrl = await this.deriveBaseUrl(opts.filePath);
+    const found = await this.currentScript(opts);
+    return found && this.pullInto(found.folder, found.parser, { enableGit: opts.enableGit });
+  }
+
+  /**
+   * The script a local path belongs to and the folder a pull or audit of it works in.
+   * @lastreviewed null
+   */
+  private async currentScript(opts: {
+    filePath: string;
+    workspacePath: string;
+  }): Promise<{ parser: ScriptUrlParser; folder: ScriptFolderTarget; baseUrl: string } | null> {
+    const place = await this.placeOf(opts.filePath);
+    const baseUrl = await this.filesUrlAtOrAsk(place, "Could not determine script URL. Paste the formula URL:");
     if (!baseUrl) {
-      const url = await this.ctx.prompt.inputBox({ prompt: "Could not determine script URL. Paste the formula URL:" });
-      if (!url) {
-        return null;
-      }
-      return await this.pull({ formulaUrl: url, workspacePath: opts.workspacePath, enableGit: opts.enableGit });
+      return null;
     }
-    return await this.pull({ formulaUrl: baseUrl, workspacePath: opts.workspacePath, enableGit: opts.enableGit });
+    const parser = this.createParser(baseUrl);
+    return { parser, folder: await this.folderFor(place, parser, opts.workspacePath), baseUrl };
   }
 
   // ── Audit ─────────────────────────────────────────────────────────
 
+  /**
+   * Compares the draft of the script a local path belongs to (found as {@link pushCurrent} finds it) with the
+   * platform's.
+   * @throws an {@link Err.ScriptFolderNotFoundError} when the path is in no script's folder
+   * @throws an {@link Err.ScriptMismatchError} when the clone and the metadata name different scripts
+   * @lastreviewed null
+   */
   async audit(opts: { filePath: string; workspacePath: string }): Promise<AuditResult | null> {
     this.ctx.logger.info(`Auditing file: ${opts.filePath}`);
-
-    const baseUrl = await this.deriveBaseUrl(opts.filePath);
-    if (!baseUrl) {
-      const url = await this.ctx.prompt.inputBox({ prompt: "Could not determine script URL. Paste the formula URL:" });
-      if (!url) {
-        return null;
-      }
-      return this.auditWithUrl(url, opts.workspacePath);
-    }
-    return this.auditWithUrl(baseUrl, opts.workspacePath);
+    const found = await this.currentScript(opts);
+    return found && this.auditFolder(found);
   }
 
-  private async auditWithUrl(baseUrl: string, workspacePath: string): Promise<AuditResult | null> {
-    const parser = this.createParser(baseUrl);
-    const U = await parser.getU();
-    const scriptName = await this.folderNameOf(parser, U, workspacePath);
+  private async auditFolder(found: {
+    parser: ScriptUrlParser;
+    folder: ScriptFolderTarget;
+    baseUrl: string;
+  }): Promise<AuditResult | null> {
+    const { parser, folder, baseUrl } = found;
     const audit = await auditDraft({
       ctx: this.ctx,
       script: await parser.getScriptBaseKey(),
       baseUrl: `${parser.url.origin}/`,
-      draftPath: draftFolderOf(path.join(workspacePath, U, scriptName)),
+      draftPath: folder.draftPath,
     });
     if (!audit) {
       this.ctx.prompt.error(
-        `The draft of "${scriptName}" is not a git working copy yet, so there is nothing to compare it against. ` +
-          `Pull the script first.`
+        `The draft of "${path.basename(folder.rootPath ?? folder.draftPath)}" is not a git working copy yet, so there ` +
+          `is nothing to compare it against. Pull the script first.`
       );
       return null;
     }
 
-    const draftPrefix = `${scriptName}/${FolderNames.DRAFT}/`;
+    const draftPrefix = draftPrefixOf(folder);
     const changedFiles = [
       ...audit.changed.map((p) => draftPrefix + p),
       ...audit.missingLocally.map((p) => `${draftPrefix}${p} (new)`),
@@ -579,7 +850,9 @@ export class ScriptService {
   }
 
   async auditPull(opts: { filePath: string; workspacePath: string }): Promise<void> {
-    const result = await this.audit(opts);
+    this.ctx.logger.info(`Auditing file: ${opts.filePath}`);
+    const found = await this.currentScript(opts);
+    const result = found && (await this.auditFolder(found));
     if (!result || result.changedFiles.length === 0) {
       return;
     }
@@ -613,11 +886,7 @@ export class ScriptService {
     // divergence guard. "(new)" entries have no local file to overwrite.
     const NEW_SUFFIX = " (new)";
     const confirmedPaths = result.changedFiles.filter((f) => !f.endsWith(NEW_SUFFIX));
-    await this.pull({
-      formulaUrl: result.baseUrl,
-      workspacePath: opts.workspacePath,
-      overwriteLocalPaths: confirmedPaths,
-    });
+    await this.pullInto(found.folder, found.parser, { overwriteLocalPaths: confirmedPaths });
   }
 
   // ── Deploy ────────────────────────────────────────────────────────
@@ -758,9 +1027,8 @@ export class ScriptService {
   // ── Setup URL ─────────────────────────────────────────────────────
 
   /**
-   * Builds the web-UI setup URL for a locally-pulled script, resolving its
-   * stored metadata (org, classid, seqnum) from the {@link ScriptMetaDataStore}
-   * the same way `audit` and `push` do.
+   * Builds the web-UI setup URL for a local script, found as `audit` and `push` find it: by its git clone, else by the
+   * stored metadata (org, classid, seqnum).
    * @param opts.filePath Absolute path to any file inside the pulled script root.
    * @returns The setup URL, or `null` if no metadata is stored for the script
    *   (not yet pulled) or its script type has no known setup page.
@@ -768,18 +1036,21 @@ export class ScriptService {
    */
   async getSetupUrl(opts: { filePath: string }): Promise<string | null> {
     try {
-      // Resolve stored metadata via the same script-root mechanism that `audit`
-      // and `push` use, rather than a raw `scriptMeta.<name>` persistence key
-      // that `pull` never writes. The metadata store is keyed by U + scriptName;
-      // the ScriptRoot derives both from the file path.
-      const root = this.getFactory().createFile(B6PUri.fromFsPath(opts.filePath)).getScriptRoot();
-      const meta = await root.getMetaData();
-
-      if (!meta) {
-        const scriptName = new DownstairsPathParser(opts.filePath).scriptName;
+      const place = await scriptPlaceOf(this.ctx, opts.filePath);
+      if (!place) {
+        this.ctx.prompt.error(new Err.ScriptFolderNotFoundError(opts.filePath).message);
+        return null;
+      }
+      if (place.repo) {
+        await this.recordedAt(place);
+        return place.repo.key.buildSetupUrl(`${place.repo.origin}/`);
+      }
+      if (!(await this.recordedAt(place)) || place.rootPath === null) {
+        const scriptName = path.basename(place.rootPath ?? place.draftPath);
         this.ctx.prompt.error(`No stored metadata found for script "${scriptName}". Pull the script first.`);
         return null;
       }
+      const root = this.getFactory().createScriptRoot(B6PUri.fromFsPath(place.rootPath).asDirectory());
 
       // The ScriptKey (classid + seqnum) knows its own setup page and can build
       // the setup URL against the org's origin.
@@ -792,6 +1063,9 @@ export class ScriptService {
       const origin = await root.anyOrigin();
       return scriptKey.buildSetupUrl(origin);
     } catch (error) {
+      if (error instanceof Err.ScriptMismatchError || error instanceof Err.ScriptSiteUnreachableError) {
+        throw error;
+      }
       this.ctx.logger.error(`Error generating setup URL: ${error instanceof Error ? error.message : error}`);
       return null;
     }

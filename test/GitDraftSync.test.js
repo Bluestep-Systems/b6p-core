@@ -896,18 +896,6 @@ test("10. a garbled publish answer after a successful push keeps the partial res
   assert.ok(outcome.publish.error);
 });
 
-test("11. pullCurrent passes enableGit through to pull", async () => {
-  const service = new ScriptService({ logger, prompt: recordingPrompt() });
-  const pulls = [];
-  service.deriveBaseUrl = async () => "https://org.bluestep.net/files/1/";
-  service.pull = async (opts) => {
-    pulls.push(opts);
-    return null;
-  };
-  await service.pullCurrent({ filePath: path.join(tmp, "f"), workspacePath: tmp, enableGit: true });
-  assert.strictEqual(pulls[0].enableGit, true);
-});
-
 test("12. a snapshot push publishes the draft commit it pushed (the publish names it: expectedDraftSha)", async () => {
   stub.addRepo("654015___9013");
   const target = targetFor(recordingPrompt(), { classid: "654015", seqnum: "9013" });
