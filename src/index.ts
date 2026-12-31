@@ -8,6 +8,7 @@ export type { BuildIncomplete, PushResult } from "./script/push";
 export { resolveGitIdentity } from "./script/GitIdentity";
 export type { GitConfigReader, GitIdentitySources } from "./script/GitIdentity";
 export {
+  GitServiceMissingError,
   GitSwitchDeclinedError,
   GitWrongBranchError,
   GitStagedChangesError,
@@ -56,6 +57,7 @@ export { GlobMatcher } from "./data/GlobMatcher";
 export { IdUtility } from "./data/IdUtility";
 export { OrgWorker } from "./data/OrgWorker";
 export { ScriptKey } from "./data/ScriptKey";
+export { localFolderName } from "./data/localFolderName";
 export { ScriptUrlParser } from "./data/ScriptUrlParser";
 export type { PushRoute, SnapshotRefusal } from "./data/ServerVersion";
 export {

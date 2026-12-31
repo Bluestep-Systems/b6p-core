@@ -3,6 +3,7 @@ import { XMLParser } from "fast-xml-parser";
 import type { GqlParentNameResp, XMLResponse } from "../types";
 import { ApiEndpoints, FolderNames, Http, MimeTypes, WebDAVElements } from "../constants";
 import { Err } from "../Err";
+import { localFolderName } from "./localFolderName";
 import { ScriptKey } from "./ScriptKey";
 import type { SessionManager } from "../session/SessionManager";
 import type { Logger, Prompt } from "../providers";
@@ -10,6 +11,14 @@ import { OrgWorker } from "./OrgWorker";
 
 type FilePointers = { upstairsPath: string; downstairsPath: string; trailing?: string };
 type GetScriptRet = FilePointers[] | null;
+
+/**
+ * Whether the platform refused the lookup because the account may not see the object, or found none.
+ * @lastreviewed null
+ */
+function isRefusal(answer: GqlParentNameResp): boolean {
+  return (answer?.errors ?? []).some((e) => ["FORBIDDEN", "NOT_FOUND"].includes(e.extensions?.code ?? ""));
+}
 
 /**
  * Parses and interacts with BlueStep WebDAV script URLs.
@@ -27,6 +36,7 @@ export class ScriptUrlParser {
   trailingFolder?: string;
 
   private _scriptName: string | null = null;
+  private _platformName: string | null = null;
   private _orgWorker: OrgWorker | null = null;
   private _scriptKey: ScriptKey | null = null;
 
@@ -85,6 +95,20 @@ export class ScriptUrlParser {
     return this._scriptKey;
   }
 
+  /**
+   * The script's name as the platform shows it; {@link getScriptName} is the folder name made from it.
+   * @lastreviewed null
+   */
+  async getPlatformName(): Promise<string> {
+    await this.getScriptName();
+    return this._platformName ?? "";
+  }
+
+  /**
+   * The script's name as a local folder name (see {@link localFolderName}).
+   * @throws an {@link Err.ScriptNotVisibleError} when the platform does not give the name
+   * @lastreviewed null
+   */
   async getScriptName(): Promise<string> {
     if (this._scriptName !== null) {
       return this._scriptName;
@@ -137,6 +161,9 @@ export class ScriptUrlParser {
       }
 
       const parents = json1?.data?.parents;
+      if (parents?.length === 0 || isRefusal(json1)) {
+        throw new Err.ScriptNotVisibleError(`the script at files/${this.webDavId}`);
+      }
       if (!parents || parents.length !== 1) {
         throw new Err.ScriptUrlParserError(
           `Expected exactly 1 parent for scriptRoot ${scriptRootId}, got ${parents?.length || 0}. Full response: ${JSON.stringify(json1)}`
@@ -168,6 +195,9 @@ export class ScriptUrlParser {
       }
 
       const parents2 = json2?.data?.parents;
+      if (parents2?.length === 0 || isRefusal(json2)) {
+        throw new Err.ScriptNotVisibleError(`the script at files/${this.webDavId}`);
+      }
       if (!parents2 || parents2.length !== 1) {
         throw new Err.ScriptUrlParserError(
           `Expected exactly 1 parent for mediaLibrary ${mediaLibraryId}, got ${parents2?.length || 0}. Full response: ${JSON.stringify(json2)}`
@@ -183,10 +213,11 @@ export class ScriptUrlParser {
 
       const displayName = parents2[0].displayName;
       if (!displayName) {
-        throw new Err.ScriptUrlParserError(`Script displayName is null or empty. Script ID: ${parents2[0].id}.`);
+        throw new Err.ScriptNotVisibleError(`script ${parents2[0].id}`);
       }
 
-      this._scriptName = displayName.replaceAll(/\/|\\/g, "_");
+      this._platformName = displayName;
+      this._scriptName = localFolderName(displayName);
       this._scriptKey = new ScriptKey(parts[0], parts[1]);
     } catch (e) {
       if (e instanceof Err.ScriptUrlParserError) {
@@ -210,12 +241,16 @@ export class ScriptUrlParser {
     return this._orgWorker;
   }
 
-  async getScript(): Promise<GetScriptRet> {
+  /**
+   * The files of the script that are read over WebDAV, with where each goes locally.
+   * @param folderName The script's local folder, when it is not the one made from its name
+   * @lastreviewed null
+   */
+  async getScript(folderName?: string): Promise<GetScriptRet> {
     const url = this.urlCopy();
     url.pathname = `${ApiEndpoints.FILES}${this.webDavId}/`;
     this.logger.info("Fetching script from URL:", url.href);
-    const scriptName = await this.getScriptName();
-    return this.getSubScript(url, scriptName);
+    return this.getSubScript(url, folderName ?? (await this.getScriptName()));
   }
 
   async getSubScript(url: URL, scriptName: string, repository: FilePointers[] = []): Promise<FilePointers[] | null> {

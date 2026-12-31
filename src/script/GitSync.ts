@@ -5,6 +5,7 @@ import {
   BsjsGitError,
   DRAFT_BRANCH,
   GitBuildFastForwardBlockedError,
+  GitModeError,
   GitNotFastForwardError,
   GitUnpushedChangesError,
   PublishRefusedError,
@@ -145,6 +146,22 @@ export class GitSymlinkError extends Error {
         `changed):\n\n${paths.join("\n")}`
     );
     this.name = "GitSymlinkError";
+  }
+}
+
+/**
+ * Thrown when a script still publishes over WebDAV and its site has no git service (the platform has no git forge
+ * configured there), so it cannot be switched to git. Nothing was switched or changed.
+ * @lastreviewed null
+ */
+export class GitServiceMissingError extends Error {
+  constructor(options?: { cause?: unknown }) {
+    super(
+      "This script still publishes over WebDAV, and its site has no git service to switch it to (no git forge is " +
+        "configured there). Nothing was changed",
+      options
+    );
+    this.name = "GitServiceMissingError";
   }
 }
 
@@ -496,6 +513,59 @@ async function requireSwitchConsent(ctx: ScriptContext, enableGit: boolean | und
 }
 
 /**
+ * How long {@link requireGitService} waits for the site's answer, in milliseconds.
+ * @lastreviewed null
+ */
+const GIT_SERVICE_TIMEOUT = 15_000;
+
+/**
+ * Stops before the switch to git is offered when the site has no git service. The platform's `/git` surface answers 404
+ * to everything when no forge is configured, and 401 to a well-formed address asked without credentials when one is, so
+ * the script's own address is asked with none. Any other answer, or none, stops nothing: the switch then says why it
+ * failed.
+ * @throws {GitServiceMissingError} on a 404
+ * @lastreviewed null
+ */
+async function requireGitService(ctx: ScriptContext, repo: ScriptRepo): Promise<void> {
+  let status: number;
+  try {
+    const response = await (ctx.gitFetch ?? fetch)(`${repo.url}/info/refs?service=git-upload-pack`, {
+      credentials: "omit",
+      redirect: "manual",
+      signal: AbortSignal.timeout(GIT_SERVICE_TIMEOUT),
+    });
+    status = response.status;
+    await response.body?.cancel();
+  } catch (error) {
+    ctx.logger.info(`Could not ask the site whether it has a git service: ${String(error)}`);
+    return;
+  }
+  if (status === 404) {
+    throw new GitServiceMissingError();
+  }
+}
+
+/**
+ * Switches a WebDAV script to git, once the site is known to have a git service and the switch is confirmed.
+ * @returns Whether this call switched it
+ * @throws {GitServiceMissingError} when the site has no git service
+ * @throws {GitSwitchDeclinedError} when the switch is not confirmed
+ * @lastreviewed null
+ */
+async function switchToGit(ctx: ScriptContext, repo: ScriptRepo, enableGit: boolean | undefined): Promise<boolean> {
+  await requireGitService(ctx, repo);
+  await requireSwitchConsent(ctx, enableGit);
+  try {
+    return (await repo.ensureGitModeResult()).switched;
+  } catch (error) {
+    if (error instanceof GitModeError && /forge integration is not configured/i.test(error.message)) {
+      throw new GitServiceMissingError({ cause: error });
+    }
+    throw error;
+  }
+}
+
+/**
  * Clones the script into an empty scratch folder next to the draft (`<root>/.b6p-adopt`). Nothing of the draft folder
  * is touched until {@link installGit} moves the clone's `.git` in.
  * @lastreviewed null
@@ -618,8 +688,7 @@ async function pullDraftInner(
 
   if (!hasGit) {
     if (!(await repo.gitMode()).gitPublishing) {
-      await requireSwitchConsent(ctx, options.enableGit);
-      switchedToGit = (await repo.ensureGitModeResult()).switched;
+      switchedToGit = await switchToGit(ctx, repo, options.enableGit);
       tracker.switched = switchedToGit;
     }
     if (!(await files.hasEntries(draftPath))) {
@@ -1138,8 +1207,7 @@ async function pushDraftInner(
 
   let switchedToGit = false;
   if (!inGitMode) {
-    await requireSwitchConsent(ctx, options.enableGit);
-    switchedToGit = (await probe.ensureGitModeResult()).switched;
+    switchedToGit = await switchToGit(ctx, probe, options.enableGit);
     tracker.switched = switchedToGit;
   }
 

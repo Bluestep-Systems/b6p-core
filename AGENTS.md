@@ -291,6 +291,11 @@ the root `.gitignore` do). Rules that bind changes here:
   builds; any other (below it, unreadable version, floor unset) gets the git push alone, and a snapshot there is a
   result (`PushResult.snapshotRefused`), not an error. It stays `null` until the first web tag with the git build
   exists; 1.0.0 cannot release while it is `null` (`test/ServerVersionFloor.test.js` fails then).
+- **The switch to git goes through `switchToGit` (`GitSync.ts`), which asks the site for its git service first**: the
+  platform's `/git` surface answers 404 to everything when no forge is configured, and 401 to a request without
+  credentials when one is. Never send the token with that request, and let only a 404 stop the switch.
+- **A script's folder name is `localFolderName` of its platform name, or the folder it is already in**
+  (`ScriptService.folderNameOf`); the metadata always has the folder's name. Never build the path from the platform name.
 - **The fast-forward to the build commit never loses a local edit** (`ScriptRepo.fastForwardToBuild`): it updates the
   working tree and index for exactly the paths the build changed, and moves the draft ref only after that succeeded.
   A local copy matching neither side (an edit, an untracked or ignored file) stops it with nothing changed
