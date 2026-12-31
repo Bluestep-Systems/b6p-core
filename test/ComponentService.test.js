@@ -1,6 +1,7 @@
 // Behavioural specs for ComponentService (ClickUp 86bcd80mx): repo-URL parsing,
-// repoName → catalog-id resolution with its cache, build submit + wait loop,
-// status reads, and publish refusals surfacing the platform's own message.
+// repoName → catalog-id resolution with its cache, create, list and update of a
+// component, build submit + wait loop, status reads, and publish refusals
+// surfacing the platform's own message.
 //
 // b6p-core has no test framework; this is a minimal, dependency-free node
 // script (run via `npm test`). It exercises the COMPILED classes from dist/
@@ -692,6 +693,222 @@ test("a data object missing the mutation's root field throws, never returns unde
   await assert.rejects(service.build({ repoUrl: REPO_URL }), (e) => e instanceof Err.ComponentOperationError && /buildCustomComponent/.test(e.message));
   const { service: pub } = makeService([CATALOG, { data: {} }]);
   await assert.rejects(pub.publish({ repoUrl: REPO_URL }), (e) => e instanceof Err.ComponentOperationError && /publishCustomComponent/.test(e.message));
+});
+
+// ── create, list, update ─────────────────────────────────────────────
+
+const ORIGIN = "https://config.example.net";
+const ROW = {
+  topId: "120190___7",
+  displayName: "Task Board",
+  repoName: "task-board",
+  gitCloneUrl: "https://config.example.net/git/component/task-board.git",
+  summary: "Tasks by state",
+  description: "A board of tasks.",
+  useCases: ["Show open tasks"],
+};
+const RECORD = {
+  id: ROW.topId,
+  displayName: ROW.displayName,
+  repoName: ROW.repoName,
+  repoUrl: ROW.gitCloneUrl,
+  summary: ROW.summary,
+  description: ROW.description,
+  useCases: ROW.useCases,
+};
+const NEW = {
+  origin: ORIGIN,
+  repoName: "task-board",
+  displayName: "Task Board",
+  summary: "Tasks by state",
+  description: "A board of tasks.",
+  useCases: ["Show open tasks"],
+};
+const refusal = (message, code, path = ["createCustomComponent"]) => ({
+  data: { createCustomComponent: null },
+  errors: [{ message, path, extensions: { code } }],
+});
+
+test("create sends one create with a repo, once, after a CSRF warm-up, and returns the catalog row", async () => {
+  const { service, calls, warmups } = makeService([{ data: { createCustomComponent: [ROW] } }]);
+  assert.deepStrictEqual(await service.create({ ...NEW, origin: `${ORIGIN}/some/page?x=1` }), RECORD);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].url, `${ORIGIN}/gql`);
+  assert.strictEqual(calls[0].retries, 0);
+  assert.strictEqual(warmups.length, 1);
+  assert.match(calls[0].query, /createCustomComponent\(inputs: \$inputs\)/);
+  const { origin: _origin, ...fields } = NEW;
+  assert.deepStrictEqual(calls[0].variables, { inputs: [{ ...fields, provisionRepo: true }] });
+});
+
+test("create remembers the new id, so a build right after needs no catalog read", async () => {
+  const { service, calls } = makeService([
+    { data: { createCustomComponent: [ROW] } },
+    { data: { buildCustomComponent: buildStatus({}) } },
+  ]);
+  await service.create(NEW);
+  await service.build({ repoUrl: ROW.gitCloneUrl });
+  assert.strictEqual(calls.length, 2);
+  assert.match(calls[1].query, /buildCustomComponent\(id: "120190___7"/);
+});
+
+test("create: a taken name, exact or clashing, is ComponentNameTakenError; nothing else is sent", async () => {
+  for (const message of [
+    "The repoName given is already used by another component.",
+    "The repoName given collides with an existing component: both compile to the same module-federation container name",
+  ]) {
+    const { service, calls } = makeService([refusal(message, "PRECONDITION")]);
+    await assert.rejects(service.create(NEW), (e) => {
+      assert.ok(e instanceof Err.ComponentNameTakenError);
+      assert.ok(e instanceof Err.ComponentOperationError && e.fromPlatform && e.nothingWritten);
+      assert.strictEqual(e.repoName, "task-board");
+      assert.strictEqual(e.message, `The name "task-board" is taken: ${message}`);
+      assert.deepStrictEqual(e.messages, [message]);
+      return true;
+    });
+    assert.strictEqual(calls.length, 1);
+  }
+});
+
+test("create: any other refusal keeps the platform's words and says nothing was written", async () => {
+  for (const [message, code] of [
+    ["You may not add to this organization.", "FORBIDDEN"],
+    ["The repoName given is not a valid component repo name", "PRECONDITION"],
+  ]) {
+    const { service } = makeService([refusal(message, code)]);
+    await assert.rejects(
+      service.create(NEW),
+      (e) =>
+        e instanceof Err.ComponentOperationError &&
+        !(e instanceof Err.ComponentNameTakenError) &&
+        e.message === message &&
+        e.nothingWritten
+    );
+  }
+});
+
+test("create: an answer that does not tell is ComponentOutcomeUnknownError with its cause, and is not sent again", async () => {
+  const lost = new Err.RetryAttemptsExhaustedError("TypeError: fetch failed\n    at somewhere");
+  for (const [name, body] of [
+    ["the connection broke", { __throw: lost }],
+    ["a proxy page", { __httpStatus: 502, __text: "bad gateway" }],
+    ["not JSON", { __rawBody: "<html>" }],
+    ["no root field", { data: {} }],
+    ["null with no error", { data: { createCustomComponent: null } }],
+    ["an empty list", { data: { createCustomComponent: [] } }],
+    ["a row with no id", { data: { createCustomComponent: [{ ...ROW, topId: null }] } }],
+    ["an internal error", refusal("An unexpected server error occurred.", "INTERNAL")],
+    ["an error with no code", { data: null, errors: [{ message: "boom" }] }],
+    ["an error reading the result", refusal("no", "FORBIDDEN", ["createCustomComponent", 0, "gitCloneUrl"])],
+  ]) {
+    const { service, calls } = makeService([body]);
+    await assert.rejects(service.create(NEW), (e) => {
+      assert.ok(e instanceof Err.ComponentOutcomeUnknownError, `${name}: ${e}`);
+      assert.strictEqual(e.operation, "create", name);
+      assert.strictEqual(e.repoName, "task-board", name);
+      assert.ok(e.cause instanceof Error, name);
+      assert.ok(!e.message.includes("\n"), `${name}: one line, no stack`);
+      return true;
+    });
+    assert.strictEqual(calls.length, 1, name);
+  }
+});
+
+test("create: a failure before the request is sent is thrown as it is, not as an unknown outcome", async () => {
+  const { service, calls } = makeService([{ data: { createCustomComponent: [ROW] } }]);
+  const noSignIn = new Err.SessionError("no credentials");
+  service.ctx.sessionManager.fetch = async () => {
+    throw noSignIn;
+  };
+  await assert.rejects(service.create(NEW), (e) => e === noSignIn);
+  assert.strictEqual(calls.length, 0);
+});
+
+test("create and list refuse a non-https origin before any request, without quoting it", async () => {
+  const { service, calls, warmups } = makeService([CATALOG]);
+  for (const origin of ["http://config.example.net", "b6p_g_FAKE", ""]) {
+    for (const run of [() => service.create({ ...NEW, origin }), () => service.list({ origin })]) {
+      await assert.rejects(
+        run(),
+        (e) => e instanceof Err.ComponentUrlError && (origin === "" || !e.message.includes(origin))
+      );
+    }
+  }
+  assert.strictEqual(calls.length + warmups.length, 0);
+});
+
+test("list returns every row; a component with no repo has repoUrl null", async () => {
+  const bare = { topId: "120190___8", displayName: "Draft", repoName: null, gitCloneUrl: null, summary: null, description: null, useCases: [] };
+  const { service } = makeService([{ data: { customComponents: [ROW, bare] } }]);
+  assert.deepStrictEqual(await service.list({ origin: ORIGIN }), [
+    RECORD,
+    { id: "120190___8", displayName: "Draft", repoName: null, repoUrl: null, summary: null, description: null, useCases: [] },
+  ]);
+});
+
+test("list with a name matches repo or display name, in any case, with `.`, `-`, `_` and blanks alike", async () => {
+  const other = { ...ROW, topId: "120190___9", displayName: "Sales", repoName: "revenue-tile" };
+  for (const [name, ids] of [
+    ["task-board", ["120190___7"]],
+    ["TASK_BOARD", ["120190___7"]],
+    ["task board", ["120190___7"]],
+    ["board", ["120190___7"]],
+    ["sales", ["120190___9"]],
+    ["nothing-like-it", []],
+  ]) {
+    const { service } = makeService([{ data: { customComponents: [ROW, other] } }]);
+    assert.deepStrictEqual((await service.list({ origin: ORIGIN, name })).map((r) => r.id), ids, name);
+  }
+});
+
+const VERSIONS = { data: { customComponents: [{ topId: ROW.topId, repoName: ROW.repoName, rowVersion: 4 }] } };
+
+test("update sends only the given fields with the version just read, once, and returns the new row", async () => {
+  const { service, calls } = makeService([
+    VERSIONS,
+    { data: { updateCustomComponent: [{ ...ROW, summary: "New", useCases: ["A", "B"] }] } },
+  ]);
+  const updated = await service.update({ repoUrl: ROW.gitCloneUrl, summary: "New", useCases: ["A", "B"] });
+  assert.deepStrictEqual(updated, { ...RECORD, summary: "New", useCases: ["A", "B"] });
+  assert.strictEqual(calls.length, 2);
+  assert.strictEqual(calls[1].retries, 0);
+  assert.deepStrictEqual(calls[1].variables, {
+    inputs: [{ topId: ROW.topId, expectedVersion: 4, summary: "New", useCases: ["A", "B"] }],
+  });
+});
+
+test("update: a row someone else wrote in between is refused, with nothing written", async () => {
+  const { service } = makeService([
+    VERSIONS,
+    {
+      data: { updateCustomComponent: null },
+      errors: [{ message: "Modified by another writer", path: ["updateCustomComponent"], extensions: { code: "CONCURRENT_MODIFICATION" } }],
+    },
+  ]);
+  await assert.rejects(
+    service.update({ repoUrl: ROW.gitCloneUrl, summary: "New" }),
+    (e) => e instanceof Err.ComponentOperationError && e.nothingWritten && e.codes[0] === "CONCURRENT_MODIFICATION"
+  );
+});
+
+test("update: an unknown component, or a row with no version, sends no write; a lost answer is an unknown outcome", async () => {
+  const unknown = makeService([CATALOG]);
+  await assert.rejects(unknown.service.update({ repoUrl: ROW.gitCloneUrl, summary: "x" }), Err.ComponentNotFoundError);
+  assert.strictEqual(unknown.calls.length, 1);
+
+  const noVersion = makeService([{ data: { customComponents: [{ topId: ROW.topId, repoName: ROW.repoName }] } }]);
+  await assert.rejects(
+    noVersion.service.update({ repoUrl: ROW.gitCloneUrl, summary: "x" }),
+    (e) => e instanceof Err.ComponentOperationError && /carries no version/.test(e.message)
+  );
+  assert.strictEqual(noVersion.calls.length, 1);
+
+  const lost = makeService([VERSIONS, { __httpStatus: 504 }]);
+  await assert.rejects(
+    lost.service.update({ repoUrl: ROW.gitCloneUrl, summary: "x" }),
+    (e) => e instanceof Err.ComponentOutcomeUnknownError && e.operation === "update"
+  );
+  assert.strictEqual(lost.calls.length, 2);
 });
 
 test("a platform refusal evicts the cached id so a recreated component heals", async () => {

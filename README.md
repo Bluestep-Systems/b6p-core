@@ -91,26 +91,32 @@ between the local filesystem and the platform (the draft over git, `declarations
 | `apply`         | Apply the plan a `test` approved: the same manifest string and its key; never retried                                          |
 | `testThenApply` | `test`, ask `confirm` with the result, then `apply` with the same manifest and key                                             |
 
-`core.component` ([`ComponentService`](src/component/ComponentService.ts)) — build and publish of a BlueStep One
-custom component over the org's `/gql`. Every method takes the component's git URL
-(`https://<host>/git/component/<name>.git`); the platform builds and checks, the service only asks and reports:
+`core.component` ([`ComponentService`](src/component/ComponentService.ts)) — BlueStep One custom components over the
+org's `/gql`: create, list, update, build and publish. `create` and `list` take the org's origin; the other methods take
+the component's git URL (`https://<host>/git/component/<name>.git`). The platform builds and checks, the service only
+asks and reports:
 
-| Method               | Purpose                                                                                                         |
-| -------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `build`              | Queue a build of `ref` (the platform's default: `draft`); with `wait`, poll until `SUCCEEDED` or `FAILED`       |
-| `status`             | The newest build of `sha`, or the newest build overall; `null` when nothing was ever built                      |
-| `publish`            | Publish the current draft; the platform refuses unless that exact commit has a `SUCCEEDED` build (never builds) |
-| `resolveComponentId` | The component's catalog id for an origin and repo name (`customComponents`), cached per service instance        |
+| Method               | Purpose                                                                                                                                                      |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `create`             | Create a component and its git repo; returns its catalog row (id, names, clone URL, texts). Sent once                                                        |
+| `list`               | The catalog's components, or those whose repo or display name contains `name` (any case; `.`, `-` and `_` alike)                                             |
+| `update`             | Change the display name, summary, description or use cases, which a publish does not copy. Sent once, and refused when someone else wrote the row in between |
+| `build`              | Queue a build of `ref` (the platform's default: `draft`); with `wait`, poll until `SUCCEEDED` or `FAILED`                                                    |
+| `status`             | The newest build of `sha`, or the newest build overall; `null` when nothing was ever built                                                                   |
+| `publish`            | Publish the current draft; the platform refuses unless that exact commit has a `SUCCEEDED` build (never builds)                                              |
+| `resolveComponentId` | The component's catalog id for an origin and repo name (`customComponents`), cached per service instance                                                     |
 
 What it throws, all `Err.ComponentError`:
 
-| Error                        | When                                                                                                                                                                                                             |
-| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ComponentOperationError`    | `fromPlatform: true`: the platform refused; `messages` are its own and `codes` its `extensions.code` values (`FORBIDDEN`, …). `fromPlatform: false`: the answer was malformed, and the outcome is unknown         |
-| `ComponentHttpError`         | A non-OK HTTP answer with no GraphQL errors in it (a proxy page); carries `status`. The outcome is unknown                                                                                                       |
-| `ComponentNotFoundError`     | The repo name is not in the catalog; carries the names that are                                                                                                                                                  |
-| `ComponentBuildTimeoutError` | The wait ran out. Only the wait ends; the build is not cancelled                                                                                                                                                 |
-| `ComponentUrlError`          | Not a component repo URL. No message quotes a URL's user name, password, query or fragment                                                                                                                       |
+| Error                          | When                                                                                                                                                                                                                                                                              |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ComponentOperationError`      | `fromPlatform: true`: the platform refused; `messages` are its own and `codes` its `extensions.code` values (`FORBIDDEN`, …). `nothingWritten: true`: the refusal is certain to have written nothing. `fromPlatform: false`: the answer was malformed, and the outcome is unknown |
+| `ComponentNameTakenError`      | A `ComponentOperationError` of `create`: another component has the repo name, or one that differs only in `.`, `-` and `_`. No other name is tried                                                                                                                                |
+| `ComponentOutcomeUnknownError` | `create` or `update` was sent and its answer does not tell whether it took effect; `cause` is what went wrong. `list` tells                                                                                                                                                       |
+| `ComponentHttpError`           | A non-OK HTTP answer with no GraphQL errors in it (a proxy page); carries `status`. The outcome is unknown                                                                                                                                                                        |
+| `ComponentNotFoundError`       | The repo name is not in the catalog; carries the names that are                                                                                                                                                                                                                   |
+| `ComponentBuildTimeoutError`   | The wait ran out. Only the wait ends; the build is not cancelled                                                                                                                                                                                                                  |
+| `ComponentUrlError`            | Not a component repo URL, or not an https origin. No message quotes a URL's user name, password, query or fragment                                                                                                                                                                |
 
 Failures of the session underneath (`Err.SessionError`: no credentials, retries used up, a timeout) are thrown as they
 are. While waiting, `build`:
