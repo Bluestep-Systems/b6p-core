@@ -1799,7 +1799,7 @@ export namespace Err {
   // Component Errors
 
   /**
-   * Base class for custom-component operation failures (build, status, publish).
+   * Base class for custom-component operation failures (create, list, update, build, status, publish).
    * @lastreviewed null
    */
   export class ComponentError extends Error {
@@ -1869,8 +1869,14 @@ export namespace Err {
    * With `fromPlatform` true the platform refused: `messages` carries its own GraphQL error messages verbatim (a
    * publish refusal says exactly what gate failed) and `codes` their `extensions.code` values (`FORBIDDEN`, for
    * one), without repeats. With `fromPlatform` false the answer was malformed (a non-JSON body, a non-object
-   * envelope, `data: null`, a missing root field) and the message is this client's own diagnosis: the outcome of
-   * the operation is then unknown, and a consumer must not present the message as the platform's.
+   * envelope, `data: null`, a missing root field) and the message is this client's own diagnosis, which a consumer
+   * must not present as the platform's: the outcome of a build or a publish is then unknown. A create or an update
+   * whose outcome is unknown is {@link ComponentOutcomeUnknownError} instead.
+   *
+   * `nothingWritten` is set for a create or an update only, when the platform rolled it back or every error is a
+   * refusal it makes before it commits (a code such as `FORBIDDEN` or `PRECONDITION`, about the operation and not
+   * about one field of its result). It is false for every other operation and says nothing there: a publish can be
+   * refused after it has moved the published branch.
    * @lastreviewed null
    */
   export class ComponentOperationError extends ComponentError {
@@ -1878,14 +1884,53 @@ export namespace Err {
     readonly fromPlatform: boolean;
     /** The platform's error codes, without repeats; empty when it sent none. @lastreviewed null */
     readonly codes: readonly string[];
+    /** Whether a create or an update is certain to have written nothing. @lastreviewed null */
+    readonly nothingWritten: boolean;
     constructor(
       public readonly messages: string[],
-      detail: { fromPlatform?: boolean; codes?: readonly string[] } = {}
+      detail: { fromPlatform?: boolean; codes?: readonly string[]; nothingWritten?: boolean } = {}
     ) {
       super(messages.join("\n"));
       this.name = "ComponentOperationError";
       this.fromPlatform = detail.fromPlatform === true;
       this.codes = detail.codes ?? [];
+      this.nothingWritten = detail.nothingWritten === true;
+    }
+  }
+
+  /**
+   * Error thrown when the platform refuses a create because another component already has the repo name, or one that
+   * differs only in `.`, `-` and `_`. Nothing was created. `messages` are the platform's own.
+   * @lastreviewed null
+   */
+  export class ComponentNameTakenError extends ComponentOperationError {
+    constructor(
+      public readonly repoName: string,
+      messages: string[],
+      codes: readonly string[] = []
+    ) {
+      super(messages, { fromPlatform: true, codes, nothingWritten: true });
+      this.name = "ComponentNameTakenError";
+      this.message = `The name "${repoName}" is taken: ${messages.join("\n")}`;
+    }
+  }
+
+  /**
+   * Error thrown when a create or an update was sent and its answer does not tell whether it took effect: the answer
+   * never arrived, was not the platform's, was malformed, or was an error of the platform's that is no plain refusal.
+   * The request is not sent again; `cause` is what went wrong.
+   * @lastreviewed null
+   */
+  export class ComponentOutcomeUnknownError extends ComponentError {
+    constructor(
+      public readonly operation: "create" | "update",
+      public readonly repoName: string,
+      reason: string,
+      cause: unknown
+    ) {
+      super(`It is not known whether the ${operation} of "${repoName}" took effect: ${reason}`);
+      this.name = "ComponentOutcomeUnknownError";
+      this.cause = cause;
     }
   }
 

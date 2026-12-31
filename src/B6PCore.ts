@@ -210,8 +210,8 @@ export class B6PCore {
   readonly schema: SchemaService;
 
   /**
-   * Custom-component build and publish over the org's `/gql`: submit a build, read its state, publish the
-   * current draft.
+   * Custom components over the org's `/gql`: create one, list them, change the catalog fields, submit a build, read
+   * its state, publish the current draft.
    * @lastreviewed null
    */
   readonly component: ComponentService;
