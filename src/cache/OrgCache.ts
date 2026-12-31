@@ -2,9 +2,11 @@ import { BlueHqAnyUrlResp, OrgCacheElement } from "../types";
 import { BlueHQ, Http, Numerical } from "../constants";
 import { OrgWorker } from "../data/OrgWorker";
 import { HttpClient } from "../network/HttpClient";
+import { clientHeaderValue, withClientHeader } from "../network/clientHeader";
 import { Err } from "../Err";
 import { PublicKeys, PublicPersistanceMap } from "../persistence";
 import type { Persistence, Logger, Prompt } from "../providers";
+import { redactTokenShapes } from "../gateway/GatewayToken";
 
 /**
  * Minimal settings shape required by {@link OrgCache}.
@@ -56,7 +58,9 @@ export class OrgCache implements OrgCacheDisposable {
     private readonly logger: Logger,
     private readonly settings: OrgCacheSettings,
     private readonly isDebugMode: () => boolean,
-    private readonly prompt?: Prompt
+    private readonly prompt?: Prompt,
+    private readonly fetchFn?: (url: string | URL, init?: RequestInit) => Promise<Response>,
+    private readonly clientHeader: string = clientHeaderValue()
   ) {
     this.orgCacheMap = new PublicPersistanceMap(PublicKeys.U_CACHE, persistence);
     // MUST await the load before the first cleanup. `PublicPersistanceMap` loads
@@ -74,7 +78,9 @@ export class OrgCache implements OrgCacheDisposable {
         // Nothing awaits `ready` at construction time, so a rejection here would be
         // an unhandled rejection that takes the process down — and would then make
         // every gated method reject for the rest of the process's life.
-        this.logger.warn(`OrgCache initial cleanup failed; continuing with the loaded cache: ${String(e)}`);
+        this.logger.warn(
+          redactTokenShapes(`OrgCache initial cleanup failed; continuing with the loaded cache: ${String(e)}`)
+        );
       });
   }
 
@@ -92,6 +98,17 @@ export class OrgCache implements OrgCacheDisposable {
    * {@link whenReady} (or the map's own `whenReady()`) before reading from it.
    * @lastreviewed null
    */
+  /**
+   * Fetch for the cache's own requests: the one core built (with the `b6p-client` header) when given, else the
+   * swappable `HttpClient` (tests).
+   * @lastreviewed null
+   */
+  private fetch(url: string | URL, init?: RequestInit): Promise<Response> {
+    // The transport is read per call, so a later `HttpClient.setProvider` still applies; the header rides on top.
+    const transport = this.fetchFn ?? ((u: string | URL, i?: RequestInit) => HttpClient.getInstance().fetch(u, i));
+    return withClientHeader(transport, this.clientHeader)(url, init);
+  }
+
   public map(): PublicPersistanceMap<OrgCacheElement[]> {
     return this.orgCacheMap;
   }
@@ -169,7 +186,7 @@ export class OrgCache implements OrgCacheDisposable {
     try {
       await this.cleanupOldEntries();
     } catch (e) {
-      this.logger.warn(`OrgCache scheduled cleanup failed; the cache is unchanged: ${String(e)}`);
+      this.logger.warn(redactTokenShapes(`OrgCache scheduled cleanup failed; the cache is unchanged: ${String(e)}`));
     }
   }
 
@@ -188,7 +205,11 @@ export class OrgCache implements OrgCacheDisposable {
         if (uniqueHosts.has(element.host)) {
           if (throwIfDuplicateExists) {
             this.isDebugMode() &&
-              console.error(`OrgCache contains duplicate host ${element.host}`, this.orgCacheMap.toJSON());
+              console.error(
+                redactTokenShapes(
+                  `OrgCache contains duplicate host ${element.host} ${JSON.stringify(this.orgCacheMap.toJSON())}`
+                )
+              );
             this.prompt?.error(`OrgCache is invalid!`);
             throw new Err.AlreadyAlertedError(`OrgCache contains duplicate host ${element.host}`);
           } else {
@@ -225,10 +246,14 @@ export class OrgCache implements OrgCacheDisposable {
     }
     const removalSet = new Set<string>();
     for (const element of elementArr) {
-      const orgWorker = OrgWorker.fromHost(element.host, HttpClient.getInstance().fetch.bind(HttpClient.getInstance()));
+      const orgWorker = OrgWorker.fromHost(element.host, (url, init) => this.fetch(url, init));
       if (!(await orgWorker.verifyU(u))) {
         this.isDebugMode() &&
-          console.error(`OrgCache entry for U ${u} with host ${element.host} is invalid`, this.orgCacheMap.toJSON());
+          console.error(
+            redactTokenShapes(
+              `OrgCache entry for U ${u} with host ${element.host} is invalid ${JSON.stringify(this.orgCacheMap.toJSON())}`
+            )
+          );
         removalSet.add(element.host);
       }
     }
@@ -266,7 +291,8 @@ export class OrgCache implements OrgCacheDisposable {
       return overrideUrl;
     }
     // finally we call the BlueHQ helper endpoint to do a hard-lookup
-    const resp = await HttpClient.getInstance().fetch(BlueHQ.getAnyDomainUrl(u));
+    const anyDomainUrl = BlueHQ.getAnyDomainUrl(u);
+    const resp = await this.fetch(anyDomainUrl);
     if (!resp.ok) {
       throw new Err.BlueHqHelperEndpointError(
         "Failed to fetch any domain from BlueHQ: " + resp.status + " " + resp.statusText
@@ -323,7 +349,7 @@ export class OrgCache implements OrgCacheDisposable {
     } else if (cacheOnly) {
       throw new Err.OrgWorkerError(`No cached U found for URL: ${url.toString()}`);
     }
-    const orgWorker = new OrgWorker(url, HttpClient.getInstance().fetch.bind(HttpClient.getInstance()));
+    const orgWorker = new OrgWorker(url, (url, init) => this.fetch(url, init));
     const U = await orgWorker.getU();
     await this.addHost(U, url);
     return U;

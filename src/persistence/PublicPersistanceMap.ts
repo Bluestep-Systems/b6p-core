@@ -28,18 +28,21 @@ export class PublicPersistanceMap<T extends Serializable> extends PersistablePse
    */
   constructor(key: PublicKeys, persistence: Persistence) {
     super(key, persistence);
-    this.ready = this.persistence.get<Record<string, T>>(this.key).then(
-      (data) => {
+    // The revive runs inside the same try as the read: a stored entry that does not revive (a malformed tagged
+    // value, which may quote whatever it holds) used to throw from the `then` callback, leaving `ready` rejected
+    // with nothing awaiting it at construction: an unhandled rejection printed under `--unhandled-rejections=warn`.
+    this.ready = (async () => {
+      try {
+        const data = await this.persistence.get<Record<string, T>>(this.key);
         this.obj = revive(data || {});
-        this.initialized = true;
-      },
-      () => {
-        // Leave the map empty on load failure; treated as "no data yet".
-        // Still mark as initialized: the load has settled, so isInitialized()
-        // must report true to stay consistent with the resolved `ready` promise.
+      } catch {
+        // Leave the map empty on a failed load or revive; treated as "no data yet". The error is not kept: its
+        // text may quote stored values.
+      } finally {
+        // The load has settled, so isInitialized() must report true to stay consistent with the resolved `ready`.
         this.initialized = true;
       }
-    );
+    })();
   }
 
   /**

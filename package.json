@@ -1,6 +1,6 @@
 {
   "name": "@bluestep-systems/b6p-core",
-  "version": "0.8.1",
+  "version": "1.16.0",
   "description": "Core (vscode-free) library for BlueStep B6P script management",
   "license": "MIT",
   "repository": {
@@ -8,8 +8,11 @@
     "url": "git+https://github.com/Bluestep-Systems/b6p-core.git"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
+  "workspaces": [
+    "packages/*"
+  ],
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
@@ -20,21 +23,23 @@
     "access": "public"
   },
   "scripts": {
-    "compile": "tsc -p tsconfig.json",
-    "watch": "tsc -p tsconfig.json --watch",
-    "check-types": "tsc -p tsconfig.json --noEmit",
-    "clean": "rm -rf dist",
-    "format": "prettier --write \"src/**/*.ts\"",
-    "format-check": "prettier --check \"src/**/*.ts\"",
-    "test": "npm run compile && node test/B6PUri.test.js && node test/DownstairsPathParser.test.js && node test/TsLibResolver.test.js && node test/AuditIntegrity.test.js && node test/GetSetupUrl.test.js && node test/TsConfigBuildFolder.test.js && node test/StaleClientBundles.test.js && node test/TranspileDeclarations.test.js && node test/JsdocLastReviewed.test.js && node test/PullDivergenceGuard.test.js && node test/SnapshotHistoryRetry.test.js && node test/ScriptMetaDataStore.test.js && node test/SharedFilePersistence.test.js && node test/OrgCacheReadiness.test.js && node test/BearerAuthProvider.test.js && node test/SnapshotPublishGuard.test.js && node test/DestructivePrompts.test.js",
+    "compile": "npm run compile -w @bluestep-systems/b6p-core-bsjs-git && tsc -p tsconfig.json",
+    "watch": "tsc -b tsconfig.json --watch",
+    "check-types": "npm run compile -w @bluestep-systems/b6p-core-bsjs-git && tsc -p tsconfig.json --noEmit",
+    "clean": "rm -rf dist tsconfig.tsbuildinfo && npm run clean -w @bluestep-systems/b6p-core-bsjs-git",
+    "format": "prettier --write \"src/**/*.ts\" && npm run format -w @bluestep-systems/b6p-core-bsjs-git",
+    "format-check": "prettier --check \"src/**/*.ts\" && npm run format-check -w @bluestep-systems/b6p-core-bsjs-git",
+    "test": "npm run compile && npm test -w @bluestep-systems/b6p-core-bsjs-git && node test/B6PUri.test.js && node test/DownstairsPathParser.test.js && node test/AuditIntegrity.test.js && node test/GetSetupUrl.test.js && node test/TsConfigBuildFolder.test.js && node test/JsdocLastReviewed.test.js && node test/PullDivergenceGuard.test.js && node test/ScriptMetaDataStore.test.js && node test/SharedFilePersistence.test.js && node test/OrgCacheReadiness.test.js && node test/BearerAuthProvider.test.js && node test/DestructivePrompts.test.js && node test/GitDraftSync.test.js && node test/ServerVersionFloor.test.js && node test/Gateway.test.js && node test/Secrets.test.js && node test/GatewayGit.test.js && node test/GatewayTokens.test.js && node test/GatewaySiteHosts.test.js && node test/GatewaySignIn.test.js && node test/GatewayMarketplace.test.js && node test/GatewayMarketplaceRollouts.test.js && node test/GatewayKb.test.js && node test/GatewayKbAdmin.test.js && node test/GatewayKbReadPage.test.js && node test/SilentSession.test.js && node test/SchemaService.test.js && node test/GitCredential.test.js && node test/ComponentService.test.js && node test/GitSiteService.test.js && node test/ClientHeader.test.js && node test/SessionSignedOut.test.js",
     "prepublishOnly": "npm run clean && npm run format-check && npm run check-types && npm run compile"
   },
   "dependencies": {
-    "fast-xml-parser": "^5.10.1",
-    "typescript": "5.9.2"
+    "@bluestep-systems/b6p-core-bsjs-git": "0.3.3",
+    "fast-xml-parser": "^5.12.1",
+    "isomorphic-git": "1.45.7"
   },
   "devDependencies": {
-    "@types/node": "^22.20.1",
-    "prettier": "^3.0.0"
+    "@types/node": "^24.19.5",
+    "prettier": "^3.10.2",
+    "typescript": "7.0.2"
   }
 }

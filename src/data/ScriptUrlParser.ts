@@ -1,3 +1,4 @@
+import { graphQlString } from "@bluestep-systems/b6p-core-bsjs-git";
 import { XMLParser } from "fast-xml-parser";
 import type { GqlParentNameResp, XMLResponse } from "../types";
 import { ApiEndpoints, FolderNames, Http, MimeTypes, WebDAVElements } from "../constants";
@@ -101,8 +102,13 @@ export class ScriptUrlParser {
     }
     const gqlUrl = this.urlCopy();
     const scriptRootId = "530001___" + this.webDavId;
+    // The id is a literal, not a variable: web 26.12.07.00 types `childId` `TopId!` and refuses a `String!` variable,
+    // while an older server has no `TopId` type to declare. A string literal fits both.
     const parentQuery = (id: string) =>
-      `{"query":"query ObjectData($id: String!) {\\n  parents(childId: $id) {\\n    id\\n    displayName\\n  }\\n}","variables":{"id":"${id}"},"operationName":"ObjectData"}`;
+      JSON.stringify({
+        query: `query ObjectData { parents(childId: ${graphQlString(id)}) { id displayName } }`,
+        operationName: "ObjectData",
+      });
 
     try {
       gqlUrl.pathname = "gql";
@@ -198,8 +204,8 @@ export class ScriptUrlParser {
 
   orgWorker(): OrgWorker {
     if (this._orgWorker === null) {
-      // Use raw globalThis.fetch for OrgWorker (no auth needed)
-      this._orgWorker = new OrgWorker(this.url, globalThis.fetch.bind(globalThis));
+      // No auth needed: the session's plain fetch, outside the session.
+      this._orgWorker = new OrgWorker(this.url, (url, init) => this.sessionManager.plainFetch(url, init));
     }
     return this._orgWorker;
   }
@@ -255,7 +261,9 @@ export class ScriptUrlParser {
             if (entry.trailing === undefined) {
               return false;
             }
-            if (entry.trailingFolder === FolderNames.SNAPSHOT) {
+            // A script's draft and snapshot travel through git, not WebDAV; only the generated `declarations/` and the
+            // root `.gitignore` are still read this way.
+            if (entry.trailingFolder === FolderNames.DRAFT || entry.trailingFolder === FolderNames.SNAPSHOT) {
               return false;
             }
             return true;

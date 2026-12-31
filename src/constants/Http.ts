@@ -22,6 +22,11 @@ export namespace Http {
     export const UPGRADE_INSECURE_REQUESTS = "upgrade-insecure-requests";
     export const USER_AGENT = "User-Agent";
     export const B6P_CSRF_TOKEN = "b6p-csrf-token";
+    /**
+     * The client and version that made a request (`b6p-cli/1.9.0 b6p-core/1.10.0`), for tracing it in server logs.
+     * @lastreviewed null
+     */
+    export const B6P_CLIENT = "b6p-client";
 
     // Common header values
     export const ACCEPT_ALL = "*/*";

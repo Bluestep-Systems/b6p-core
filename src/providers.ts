@@ -1,6 +1,8 @@
+import type { ScriptRepoOptions } from "@bluestep-systems/b6p-core-bsjs-git";
 import type { B6PUri } from "./B6PUri";
+import type { B6PClientIdentity } from "./network/clientHeader";
 import type { OrgCacheSettings } from "./cache/OrgCache";
-import type { AuthParams } from "./types";
+import type { AuthParams, GatewayMintedToken, GatewaySignInRecord } from "./types";
 
 // ── File System ─────────────────────────────────────────────────────
 
@@ -54,8 +56,24 @@ export interface Persistence {
 
   /** Clear all public state. */
   clearPublic(): Promise<void>;
+  /**
+   * Clear all public state but the keys in `keep`, as one write, so a reader never sees those keys
+   * missing and a failure leaves them as they were. Optional: without it, core clears and writes
+   * the kept keys back under their lock, which a crash between the two can lose.
+   * @lastreviewed null
+   */
+  clearPublicExcept?(keep: readonly string[]): Promise<void>;
   /** Clear all secret state. */
   clearSecrets(): Promise<void>;
+
+  /**
+   * Run `work` while holding the exclusive lock called `name`, shared by every process using the
+   * same store (for example a lockfile beside it), and kept for as long as `work` runs, however long. Optional: without it, core serializes the
+   * read-modify-writes that need it within the process only, and across processes they stay
+   * last-writer-wins.
+   * @lastreviewed null
+   */
+  withLock?<T>(name: string, work: () => Promise<T>): Promise<T>;
 }
 
 // ── User Interaction ────────────────────────────────────────────────
@@ -142,6 +160,118 @@ export interface AuthProvider<T extends AuthParams> {
   hasCredentials(): Promise<boolean>;
 }
 
+// ── Gateway token ──────────────────────────────────────────────────
+
+/**
+ * Where the gateway client gets the global user's `b6pt_` access token. The client asks on every
+ * request and sends what it gets as `Authorization: Bearer <token>`, with no session bootstrap.
+ *
+ * `B6PCore` backs it with the token the bearer auth provider already stores (the same token that
+ * bootstraps the web session). It is an interface so the client and its specs depend only on
+ * "something that yields the token", not on where it is kept.
+ * @lastreviewed null
+ */
+export interface GatewayTokenSource {
+  /**
+   * The token, or `undefined` when there is none. Never prompts: a missing token surfaces as a
+   * typed error from the client, and the consumer decides how to ask for one.
+   * @lastreviewed null
+   */
+  token(): Promise<string | undefined>;
+}
+
+/**
+ * Where a rotated replacement of the stored `b6pt_` token is written. There is still ONE stored
+ * token: this replaces it in place and never adds a second.
+ *
+ * `B6PCore` backs it with {@link BearerAuthProvider.replaceStoredToken}. It is the narrowest write
+ * the token-management service needs, and the only one: it cannot clear, prompt, or store a token
+ * that is not replacing the one it was rotated from.
+ * @lastreviewed null
+ */
+export interface GatewayTokenStore {
+  /**
+   * Store `next` in place of `expected`. `minted` is what the gateway said about `next`, when its answer was on
+   * contract: a device sign-in's record then follows the token (its new id, expiry and scopes); without it the
+   * record keeps all but the id, which becomes unknown. Rejects, leaving the stored token as it was, when the
+   * stored token is no longer `expected` (something else replaced it meanwhile) or cannot be
+   * written. The check is a compare-then-write, not atomic across processes. Neither value is
+   * ever logged or put in an error message.
+   * @lastreviewed null
+   */
+  replace(expected: string, next: string, minted?: GatewayMintedToken): Promise<void>;
+}
+
+/**
+ * A stored token and, when a device sign-in made it, its record.
+ * @lastreviewed null
+ */
+export interface GatewayStoredToken {
+  /**
+   * The secret. Never log it or put it in a message.
+   * @lastreviewed null
+   */
+  token: string;
+  /**
+   * The sign-in's record, `null` for a pasted token.
+   * @lastreviewed null
+   */
+  signIn: GatewaySignInRecord | null;
+}
+
+/**
+ * The store behind `core.gateway.signIn` (device sign-in, sign-out, renewal): the same ONE stored token the rest of
+ * the gateway reads, with the record a device sign-in keeps beside it, plus the lock and the timestamp renewal
+ * needs. Nothing here prompts.
+ *
+ * `B6PCore` backs it with the bearer auth provider's secret (`BearerAuthProvider.storeSignIn` and `forget`) and the
+ * persistence's lock ({@link Persistence.withLock}, shared across processes when the persistence has it).
+ * @lastreviewed null
+ */
+export interface GatewaySignInStore {
+  /**
+   * The stored token and its record, `undefined` when none (or only a malformed one) is stored.
+   * @lastreviewed null
+   */
+  read(): Promise<GatewayStoredToken | undefined>;
+  /**
+   * Store `token` with `signIn` in place of whatever is stored, under the store's lock, and read it back.
+   * Resolves to what it replaced (read inside the lock), `undefined` when nothing was stored.
+   * @throws {Error} the write failed or the read-back found something else; neither value is in the message
+   * @lastreviewed null
+   */
+  store(token: string, signIn: GatewaySignInRecord): Promise<GatewayStoredToken | undefined>;
+  /**
+   * Forget the stored token when it is still `expected`, under the store's lock. Resolves `true` when it was
+   * forgotten, `false` when something else is stored now (left as it is).
+   * @lastreviewed null
+   */
+  forget(expected: string): Promise<boolean>;
+  /**
+   * Run `work` holding the sign-in lifecycle lock: one device sign-in's store, renewal or sign-out at a time
+   * (across processes when the persistence can lock). Not re-entrant.
+   * @lastreviewed null
+   */
+  exclusive<T>(work: () => Promise<T>): Promise<T>;
+  /**
+   * Make `url` the configured gateway (`gatewayUrl`). Called by a device sign-in to another gateway, under
+   * {@link exclusive}, only after its token is stored. Optional: without it, a sign-in to a gateway other than the
+   * configured one is refused before anything is sent.
+   * @lastreviewed null
+   */
+  setGatewayUrl?(url: string): Promise<void>;
+  /**
+   * When a renewal was last attempted on this computer (ISO 8601), `undefined` when never.
+   * @lastreviewed null
+   */
+  lastRenewAttempt(): Promise<string | undefined>;
+  /**
+   * Record a renewal attempt at `at` (ISO 8601).
+   * @lastreviewed null
+   */
+  recordRenewAttempt(at: string): Promise<void>;
+}
+
 // ── Logging ─────────────────────────────────────────────────────────
 
 export interface Logger {
@@ -211,6 +341,16 @@ export interface B6PProviders {
   /** Optional debug-mode flag callback. Defaults to `() => false` if not provided. */
   isDebugMode?: () => boolean;
   /**
+   * `true` for a session that must write nothing of its own: core then uses a logger and a progress provider that
+   * output nothing (progress still runs every task, in order) in place of `logger` and `progress`, for itself and
+   * everything it builds (the default auth provider, caches, subsystems). For a caller whose output is consumed by
+   * a program and whose stderr must carry only its own fixed lines, such as an MCP client's header helper
+   * (`gateway.mcpHeaders`): a warning about a malformed cache entry or stored credential then never reaches it.
+   * `prompt` is unchanged. Default `false`.
+   * @lastreviewed null
+   */
+  silent?: boolean;
+  /**
    * Optional authentication scheme. Defaults to `BearerAuthProvider` (this file
    * deliberately imports nothing from `auth/`, so that is a plain reference, not a
    * `{@link}`), built over the `persistence`, `prompt` and `logger` supplied above.
@@ -232,24 +372,23 @@ export interface B6PProviders {
    */
   fetchFn?: (url: string | URL, init?: RequestInit) => Promise<Response>;
   /**
-   * Optional directories that contain TypeScript's default library declaration
-   * files (`lib.d.ts`, `lib.es2022.d.ts`, `lib.dom.d.ts`, ...). Used only by the
-   * local transpile step that snapshot pushes run.
-   *
-   * WHY THIS EXISTS: b6p-core is bundled into the consumer (the CLI's single
-   * `dist/cli.js` and its SEA binary). TypeScript's default host resolves the
-   * standard library via `getDefaultLibLocation()` = `dirname(__filename)`. Once
-   * bundled, `__filename` is the bundle path — where no `lib.*.d.ts` live — so
-   * every compile fails with "File 'lib.esnext.d.ts' not found" cascading into
-   * "Cannot find global type 'Array'". Because that resolution is unreliable
-   * when bundled, the consumer should pass the directory it ships or extracts
-   * these files to:
-   *   - npm bundle: a `lib/` copied next to the bundle (e.g. by esbuild).
-   *   - SEA binary: a temp dir the binary extracts its embedded libs into.
-   * These are searched before the project-local `node_modules/typescript/lib`.
+   * Optional name and version of the consumer, sent to BlueStep beside core's own version in the `b6p-client` header
+   * of every request (`b6p-cli/1.9.0 b6p-core/1.10.0`). Without it the header names core alone.
    * @lastreviewed null
    */
-  typescriptLibDirs?: readonly string[];
+  client?: B6PClientIdentity;
+  /**
+   * Optional Node-style file system (with `.promises`) the script git working trees live on. Defaults to `node:fs`.
+   * Pass one only to run against something other than the real disk the `fs` provider also reads (tests).
+   * @lastreviewed null
+   */
+  gitFs?: ScriptRepoOptions["fs"];
+  /**
+   * Optional environment commit authors are looked up in as a last resort (after an explicit author and `git config`).
+   * Defaults to `process.env`.
+   * @lastreviewed null
+   */
+  gitEnv?: Readonly<Record<string, string | undefined>>;
   /**
    * Optional update service configuration. If not provided, update checking is disabled.
    */
