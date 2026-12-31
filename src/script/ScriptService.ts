@@ -198,6 +198,30 @@ export class ScriptService {
   }
 
   /**
+   * The name of the script's folder under `<workspace>/<U>`: the one made from its platform name, unless the script is
+   * already in a folder of another name there. That is the folder the metadata links to it (the script was renamed on
+   * the platform, or an earlier version named it differently), or the one the earlier naming rule gives (the metadata
+   * is gone).
+   * @lastreviewed null
+   */
+  private async folderNameOf(parser: ScriptUrlParser, U: string, workspacePath: string): Promise<string> {
+    const name = await parser.getScriptName();
+    await this.ctx.scriptMetadataStore.whenReady();
+    const linked = this.ctx.scriptMetadataStore.findByWebdavId(U, parser.webDavId)?.scriptName;
+    const earlierRule = (await parser.getPlatformName()).replace(/[/\\]/g, "_");
+    for (const candidate of [linked, name, earlierRule]) {
+      if (
+        candidate &&
+        !/^\.\.?$/.test(candidate) &&
+        (await this.ctx.fs.exists(B6PUri.fromFsPath(path.join(workspacePath, U, candidate))))
+      ) {
+        return candidate;
+      }
+    }
+    return name;
+  }
+
+  /**
    * Derive the base WebDAV URL from a local file path by parsing the
    * downstairs path structure and looking up stored metadata.
    * @lastreviewed null
@@ -336,14 +360,13 @@ export class ScriptService {
     this.ctx.logger.info(`Pulling script from ${formulaUrl} into ${opts.workspacePath}`);
 
     const parser = this.createParser(formulaUrl);
-    const fetchedScriptObject = await parser.getScript();
+    const U = await parser.getU();
+    const scriptName = await this.folderNameOf(parser, U, opts.workspacePath);
+    const fetchedScriptObject = await parser.getScript(scriptName);
     if (!fetchedScriptObject) {
       this.ctx.logger.warn("fetchedScriptObject is null");
       return null;
     }
-
-    const U = await parser.getU();
-    const scriptName = await parser.getScriptName();
     this.ctx.logger.info(`Resolved script name: "${scriptName}" (webdavId: ${parser.webDavId})`);
 
     // Guard against a known bug where getScriptName() returns the name of a
@@ -355,6 +378,15 @@ export class ScriptService {
     await this.ctx.scriptMetadataStore.whenReady();
     const conflictingEntry = this.ctx.scriptMetadataStore.findByScriptName(U, scriptName);
     if (conflictingEntry && conflictingEntry.webdavId !== parser.webDavId) {
+      const platformName = await parser.getPlatformName();
+      if (platformName !== scriptName) {
+        this.ctx.prompt.error(
+          `Pull aborted: the script "${platformName}" (webdavId ${parser.webDavId}) goes into the folder ` +
+            `"${scriptName}", which already belongs to the script with webdavId ${conflictingEntry.webdavId}. ` +
+            `Rename one of the two on the platform.`
+        );
+        return null;
+      }
       this.ctx.prompt.error(
         `Pull aborted: the server returned script name "${scriptName}" for webdavId ${parser.webDavId}, ` +
           `but that name is already linked locally to webdavId ${conflictingEntry.webdavId}. ` +
@@ -395,6 +427,7 @@ export class ScriptService {
       keptLocalPaths.push(...drafted.keptLocalPaths);
       switchedToGit = drafted.switchedToGit;
       await this.recordGitCredentialHost(parser.url);
+      await this.ctx.orgCache.rememberHost(U, parser.url);
     } catch (error) {
       if (error instanceof GitSwitchDeclinedError) {
         this.ctx.prompt.error(`Pull aborted: ${error.message}.`);
@@ -525,7 +558,7 @@ export class ScriptService {
   private async auditWithUrl(baseUrl: string, workspacePath: string): Promise<AuditResult | null> {
     const parser = this.createParser(baseUrl);
     const U = await parser.getU();
-    const scriptName = await parser.getScriptName();
+    const scriptName = await this.folderNameOf(parser, U, workspacePath);
     const audit = await auditDraft({
       ctx: this.ctx,
       script: await parser.getScriptBaseKey(),

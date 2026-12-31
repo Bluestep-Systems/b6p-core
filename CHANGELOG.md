@@ -7,6 +7,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **A script the account may not see is reported as that** (b6p-cli#30): when the platform gives no parent or no name
+  for a script, `ScriptUrlParser` throws the new `Err.ScriptNotVisibleError` (a `ScriptUrlParserError`) instead of
+  "Script displayName is null or empty".
+- **A script name Windows refuses as a folder name can be pulled** (b6p-cli#31): the new `localFolderName` turns
+  `< > : " / \ | ? *`, control characters, trailing dots and spaces into `_` and puts `_` after a reserved device name
+  (`CON`, `NUL`, …), on every system. `ScriptUrlParser.getScriptName()` returns that name, the new `getPlatformName()`
+  the one the platform shows, and the stored metadata has the folder's name. A script already in a folder of another
+  name keeps it, so nothing pulled before moves, and a script renamed on the platform no longer gets a second folder.
+- **A pull that is given a URL uses the site in it** (b6p-cli#48): reading `declarations/` no longer asks BlueHQ for a
+  site address, and the pull keeps the site for later (`OrgCache.rememberHost`). When a lookup is needed and fails,
+  `Err.BlueHqHelperEndpointError` carries BlueHQ's own message, not only the status.
+- **A site with no git service is found before the switch to git is offered** (b6p-cli#49): a pull or push of a script
+  still on WebDAV first asks the site's `/git` address, without credentials. A 404 (no git forge configured there) throws
+  the new `GitServiceMissingError` with nothing asked, switched or changed.
+
 ## [1.16.0] - 2026-12-18
 
 ### Added

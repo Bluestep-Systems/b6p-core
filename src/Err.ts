@@ -861,6 +861,26 @@ export namespace Err {
       this.name = "ScriptUrlParserError";
     }
   }
+
+  /**
+   * The platform did not say which script an address belongs to, or kept its name back: what it answers when the script
+   * is not there or the account may not see it (the two are not told apart).
+   * @lastreviewed null
+   */
+  export class ScriptNotVisibleError extends ScriptUrlParserError {
+    /**
+     * @param what What was asked for, such as `script 654015___12`
+     * @lastreviewed null
+     */
+    constructor(readonly what: string) {
+      super(
+        `The platform did not give the name of ${what}. The account may not have permission to see the script, or it no ` +
+          `longer exists.`
+      );
+      this.name = "ScriptNotVisibleError";
+    }
+  }
+
   // Gateway (web-global) errors
 
   /**

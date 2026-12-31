@@ -2685,6 +2685,7 @@ function pullService(hosts, scriptKey) {
     gitEnv: {},
     gitFetch: (url, init) => fetch(String(url).replace(`https://${TENANT}/`, stubUrl), init),
     gitCredentialHosts: hosts,
+    orgCache: { rememberHost: async () => {} },
     scriptMetadataStore: new core.ScriptMetaDataStore(memoryPersistence()),
   };
   const service = new ScriptService(ctx);
@@ -2695,6 +2696,7 @@ function pullService(hosts, scriptKey) {
     getScript: async () => [],
     getU: async () => "U123456",
     getScriptName: async () => `script-${scriptKey.seqnum}`,
+    getPlatformName: async () => `script-${scriptKey.seqnum}`,
     getScriptBaseKey: async () => scriptKey,
   });
   return service;

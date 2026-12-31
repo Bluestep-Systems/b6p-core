@@ -74,11 +74,6 @@ export class ScriptRoot {
 
     if (!entry) {
       if (this.scriptParser !== null) {
-        const scriptName =
-          (await this.scriptParser.getScriptName()) ||
-          (() => {
-            throw new Err.FileReadError("Missing script name");
-          })();
         const U =
           (await this.scriptParser.getU()) ||
           (() => {
@@ -95,7 +90,8 @@ export class ScriptRoot {
             throw new Err.FileReadError("Missing scriptKey");
           })();
 
-        entry = { scriptName, U, webdavId, pushPullRecords: [], scriptKey };
+        // The folder's name, not the one the platform's name would give: the entry is looked up by the folder.
+        entry = { scriptName: pathScriptName, U, webdavId, pushPullRecords: [], scriptKey };
       } else {
         throw new Err.InvalidStateError(
           `No metadata found for script "${pathScriptName}" in org "${pathU}" and no parser available to create it.`
@@ -239,7 +235,14 @@ export class ScriptRoot {
     return this.getUFromPath();
   }
 
+  /**
+   * An address of the script's org: the one its URL names when there is a URL, else a known or looked up one.
+   * @lastreviewed null
+   */
   public async anyOrigin() {
+    if (this.scriptParser !== null) {
+      return new URL(this.scriptParser.url.origin);
+    }
     return await this.ctx.orgCache.getAnyBaseUrl(await this.getU());
   }
 

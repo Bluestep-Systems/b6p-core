@@ -746,7 +746,8 @@ export type GqlParentNameResp = {
       id: string;
       displayName: string | null;
     }[];
-  };
+  } | null;
+  errors?: { message?: string; extensions?: { code?: string } }[];
 };
 
 // ── Gateway (web-global, gateway.bluestep.net) ──────────────────────────

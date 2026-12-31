@@ -605,6 +605,10 @@ function createStub() {
       if (!input.takeSnapshot) {
         assert(input.enableGitPublishing === true, "only enableGitPublishing is a non-publish mutation here");
         state.enableCalls++;
+        if (entry.refuseEnable) {
+          res.end(JSON.stringify({ errors: [{ message: entry.refuseEnable, extensions: { code: "PRECONDITION" } }] }));
+          return;
+        }
         entry.mode = "GIT";
         const gitMode = entry.mode === "GIT";
         res.end(

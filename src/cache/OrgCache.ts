@@ -29,6 +29,15 @@ export interface OrgCacheDisposable {
 }
 
 /**
+ * What BlueHQ says about a lookup it refused, on one line and cut short; empty for an HTML error page or no body.
+ * @lastreviewed null
+ */
+async function blueHqMessage(resp: Response): Promise<string> {
+  const text = (await resp.text().catch(() => "")).replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
+  return text.startsWith("<") ? "" : redactTokenShapes(text.slice(0, 300));
+}
+
+/**
  * A cache of org URLs associated with U values.
  * @lastreviewed null
  */
@@ -294,8 +303,10 @@ export class OrgCache implements OrgCacheDisposable {
     const anyDomainUrl = BlueHQ.getAnyDomainUrl(u);
     const resp = await this.fetch(anyDomainUrl);
     if (!resp.ok) {
+      const said = await blueHqMessage(resp);
       throw new Err.BlueHqHelperEndpointError(
-        "Failed to fetch any domain from BlueHQ: " + resp.status + " " + resp.statusText
+        `Could not find a site address for ${u}: BlueHQ answered ${`${resp.status} ${resp.statusText}`.trim()}` +
+          (said ? `: ${said}` : "")
       );
     }
     const json = (await resp.json()) as BlueHqAnyUrlResp;
@@ -327,6 +338,22 @@ export class OrgCache implements OrgCacheDisposable {
     }
     await this.orgCacheMap.set(u, [{ host, lastAccess: Date.now() }]);
     this.onChanged?.();
+  }
+
+  /**
+   * Keeps the host a script's own URL named, so a later lookup for its org does not ask BlueHQ. Only a host the cache
+   * can turn back into an address is kept (https, default port). A failure is logged and never thrown.
+   * @lastreviewed null
+   */
+  public async rememberHost(u: string, url: URL): Promise<void> {
+    if (url.protocol !== "https:" || url.port !== "" || !/^U\d{6}$/.test(u)) {
+      return;
+    }
+    try {
+      await this.addHost(u, url);
+    } catch (e) {
+      this.logger.warn(redactTokenShapes(`The site address of ${u} could not be kept: ${String(e)}`));
+    }
   }
 
   /** Clears the entire cache. */
