@@ -297,7 +297,8 @@ the root `.gitignore` do). Rules that bind changes here:
 - **A script's folder name is `localFolderName` of its platform name, or the folder it is already in**
   (`ScriptService.folderNameOf`); the metadata always has the folder's name. Never build the path from the platform name.
 - **Which script a local path belongs to is `scriptPlaceOf`'s answer** (`script/ScriptPlace.ts`): the `origin` of the
-  clone the path is in, then the `U######/<script>` shape with its metadata. Never parse a path for it elsewhere, and
+  clone the path is in, then the `U######/<script>` shape with its metadata. A path of that shape is looked up in its own
+  folder only, never in a clone above it. Never parse a path for it elsewhere, and
   never take one over the other when they disagree (`Err.ScriptMismatchError`). An origin is trusted only as
   `parseCloneOrigin` takes it (a script's repo, over https): the stored token is sent to its site. A script id is only
   unique in its org, so compare the org too, and never put one site's folder number on another site's address. What is

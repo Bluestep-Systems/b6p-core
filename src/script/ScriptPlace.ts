@@ -2,7 +2,7 @@ import * as path from "path";
 import { B6PUri } from "../B6PUri";
 import { FolderNames, SpecialFiles } from "../constants";
 import type { ScriptRepoAddress } from "../data/ScriptAddress";
-import { clonedScriptAt } from "./GitSync";
+import { clonedScriptAt, isOthersClone } from "./GitSync";
 import type { ScriptContext } from "./ScriptContext";
 import { scriptRootOf, shapeOf } from "./ScriptShape";
 
@@ -51,37 +51,54 @@ function placeAt(rootPath: string | null, draftPath: string, repo: ScriptRepoAdd
 }
 
 /**
+ * {@link clonedScriptAt} for the walk up from a path in any other layout: a clone that belongs to another user of this
+ * computer is not used, since the stored token goes to the site a clone names.
+ * @lastreviewed null
+ */
+async function clonedAbove(ctx: ScriptContext, dir: string): Promise<ScriptRepoAddress | null> {
+  const repo = await clonedScriptAt(ctx, dir);
+  if (repo && (await isOthersClone(ctx, dir))) {
+    ctx.logger.warn(`The git clone in ${dir} belongs to another user of this computer, so it is not used.`);
+    return null;
+  }
+  return repo;
+}
+
+/**
  * The script a path belongs to: a file or folder in it, or its own folder. In order:
- * 1. the nearest clone of a script at or above the path, in any folder layout;
- * 2. the `<U######>/<script>` folders a pull makes;
+ * 1. for a path in the `<U######>/<script>` folders a pull makes, that folder: the clone in it, if there is one. What
+ *    is above it is not looked at;
+ * 2. the nearest clone of a script at or above the path, in any other folder layout. The root of a drive, which other
+ *    users can often write to, is not looked at;
  * 3. a folder with a `draft/` in it, whose script nothing here names.
  * @returns the place, or `null` when the path is in no script's folder
  * @lastreviewed null
  */
 export async function scriptPlaceOf(ctx: ScriptContext, fsPath: string): Promise<ScriptPlace | null> {
   const start = path.resolve(fsPath);
+  const shape = shapeOf(start);
+  const cloneAt = shape ? clonedScriptAt : clonedAbove;
   const above: string[] = [];
-  for (let dir = start; ; dir = path.dirname(dir)) {
+  for (let dir = start; path.dirname(dir) !== dir; dir = path.dirname(dir)) {
     above.push(dir);
-    if (path.dirname(dir) === dir) {
+    if (dir === shape?.rootPath) {
       break;
     }
   }
   for (const dir of above) {
-    const here = await clonedScriptAt(ctx, dir);
+    const here = await cloneAt(ctx, dir);
     if (here) {
       return placeAt(await scriptRootOf(ctx, dir), dir, here);
     }
     const [within] = path.relative(dir, start).split(path.sep);
     if (within === "" || OWN_NAMES.includes(within)) {
       const draftPath = path.join(dir, FolderNames.DRAFT);
-      const below = await clonedScriptAt(ctx, draftPath);
+      const below = await cloneAt(ctx, draftPath);
       if (below) {
         return placeAt(await scriptRootOf(ctx, draftPath), draftPath, below);
       }
     }
   }
-  const shape = shapeOf(start);
   if (shape) {
     return placeAt(shape.rootPath, path.join(shape.rootPath, FolderNames.DRAFT), null);
   }

@@ -927,6 +927,27 @@ export namespace Err {
     }
   }
 
+  /**
+   * The site a script's git clone names could not be read, so it cannot be told which org the clone is of: the site is
+   * down, or its address changed. Nothing was sent to another address or changed.
+   * @lastreviewed null
+   */
+  export class ScriptSiteUnreachableError extends Error {
+    /**
+     * @param path The clone
+     * @param cloned The clone URL of the script it is of
+     * @lastreviewed null
+     */
+    constructor(
+      readonly path: string,
+      readonly cloned: string,
+      reason: string
+    ) {
+      super(`The site of the git clone in ${path} (${cloned}) could not be read. Nothing was changed. ${reason}`);
+      this.name = "ScriptSiteUnreachableError";
+    }
+  }
+
   // Gateway (web-global) errors
 
   /**

@@ -65,7 +65,17 @@ function setup(o = {}) {
   const repo = `654015___${seqnum}`;
   stub.addRepo(repo, o.repo);
   const platform = { name: "MyScript", grandparents: undefined, ...o };
-  const said = { logs: [], errors: [], warns: [], infos: [], questions: [], confirms: [], blueHq: [], lookups: [] };
+  const said = {
+    logs: [],
+    asked: [],
+    errors: [],
+    warns: [],
+    infos: [],
+    questions: [],
+    confirms: [],
+    blueHq: [],
+    lookups: [],
+  };
   const prompt = {
     confirm: async (message, options, how) => {
       said.questions.push(message);
@@ -89,8 +99,16 @@ function setup(o = {}) {
       .map((p) => `<D:response><D:href>/files/${webdavId}/${p}</D:href></D:response>`)
       .join("") +
     `</D:multistatus>`;
+  /** A site under `.invalid` does not answer. */
+  const reach = (url) => {
+    said.asked.push(new URL(url).hostname);
+    if (new URL(url).hostname.endsWith(".invalid")) {
+      throw new TypeError("fetch failed");
+    }
+  };
   const sessionManager = {
-    csrfFetch: async (_url, init) => {
+    csrfFetch: async (url, init) => {
+      reach(url);
       const { query } = JSON.parse(init.body);
       if (query.includes("formulaFolder")) {
         said.lookups.push(query);
@@ -112,7 +130,10 @@ function setup(o = {}) {
       );
     },
     // The stand-in is two orgs' sites: 127.0.0.1 is U's, localhost another org's with the same ids.
-    plainFetch: async (url) => new Response(new URL(url).hostname === "localhost" ? OTHER_U : U),
+    plainFetch: async (url) => {
+      reach(url);
+      return new Response(new URL(url).hostname === "localhost" ? OTHER_U : U);
+    },
     fetch: async (url, init) => {
       if (init?.method === "PROPFIND") {
         return new Response(listing);
@@ -142,7 +163,7 @@ function setup(o = {}) {
     gitEnv: {},
     ...(o.gitFetch ? { gitFetch: o.gitFetch } : {}),
     prompt,
-    logger: { ...logger, info: (m) => said.logs.push(m) },
+    logger: { ...logger, info: (m) => said.logs.push(m), warn: (m) => said.logs.push(m) },
     progress: { withProgress: async (tasks) => Promise.all(tasks.map((t) => t.execute())) },
     sessionManager,
     scriptMetadataStore: store,

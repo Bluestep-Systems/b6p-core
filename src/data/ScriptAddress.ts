@@ -67,6 +67,14 @@ export function parseCloneOrigin(url: string): ScriptRepoAddress | null {
   return protocol === "https:" || ["localhost", "127.0.0.1", "[::1]"].includes(hostname) ? repo : null;
 }
 
+/**
+ * The clone URL of a script's repo, to name it in a message.
+ * @lastreviewed null
+ */
+export function cloneUrlOf(repo: ScriptRepoAddress): string {
+  return `${repo.origin}/git/${repo.key.toCompoundId()}`;
+}
+
 function originOf(site: string): string {
   try {
     const { origin, protocol } = new URL(site.trim());

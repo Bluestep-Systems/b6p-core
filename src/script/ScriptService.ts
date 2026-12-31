@@ -1,6 +1,6 @@
 import * as path from "path";
 import { B6PUri } from "../B6PUri";
-import { filesUrlOf, parseScriptAddress } from "../data/ScriptAddress";
+import { cloneUrlOf, filesUrlOf, parseScriptAddress, type ScriptRepoAddress } from "../data/ScriptAddress";
 import { ScriptUrlParser } from "../data/ScriptUrlParser";
 import type { BuildFastForward, DraftBuildRefusalReason, GitIdentity } from "@bluestep-systems/b6p-core-bsjs-git";
 import { FolderNames, SpecialFiles } from "../constants";
@@ -278,12 +278,26 @@ export class ScriptService {
    * @lastreviewed null
    */
   private async orgAt(origin: string): Promise<string> {
-    const { orgCache, sessionManager } = this.ctx;
-    await orgCache.whenReady();
+    await this.ctx.orgCache.whenReady();
     const site = new URL(origin);
-    return (
-      orgCache.findUCacheOnly(site) ?? new OrgWorker(site, (url, init) => sessionManager.plainFetch(url, init)).getU()
-    );
+    return this.ctx.orgCache.findUCacheOnly(site) ?? (await this.askOrgOf(site));
+  }
+
+  private askOrgOf(site: URL): Promise<string> {
+    return new OrgWorker(site, (url, init) => this.ctx.sessionManager.plainFetch(url, init)).getU();
+  }
+
+  /**
+   * {@link orgAt} for the site a clone names.
+   * @throws an {@link Err.ScriptSiteUnreachableError} when that site does not answer
+   * @lastreviewed null
+   */
+  private async orgOfClone(repo: ScriptRepoAddress, draftPath: string): Promise<string> {
+    try {
+      return await this.orgAt(repo.origin);
+    } catch (error) {
+      throw new Err.ScriptSiteUnreachableError(draftPath, cloneUrlOf(repo), String(error));
+    }
   }
 
   /**
@@ -303,6 +317,7 @@ export class ScriptService {
    * The stored metadata of a place in the `<U######>/<script>` folders.
    * @throws an {@link Err.ScriptMismatchError} when the place's clone is of another script, or of a script in another
    *   org (an id is only unique in its org)
+   * @throws an {@link Err.ScriptSiteUnreachableError} when the clone's site cannot be asked for its org
    * @lastreviewed null
    */
   private async recordedAt(place: ScriptPlace): Promise<ScriptMetaData | undefined> {
@@ -315,10 +330,10 @@ export class ScriptService {
     if (place.repo) {
       const recordedId = recorded?.scriptKey?.toCompoundId();
       const clonedId = place.repo.key.toCompoundId();
-      if ((recordedId && recordedId !== clonedId) || (await this.orgAt(place.repo.origin)) !== place.U) {
+      if ((recordedId && recordedId !== clonedId) || (await this.orgOfClone(place.repo, place.draftPath)) !== place.U) {
         throw new Err.ScriptMismatchError(
           place.draftPath,
-          `${place.repo.origin}/git/${clonedId}`,
+          cloneUrlOf(place.repo),
           recordedId ? `script ${recordedId} of ${place.U}` : `a script of ${place.U}`
         );
       }
@@ -329,12 +344,25 @@ export class ScriptService {
   /**
    * The `files/` URL of the script at a place, or `null` when neither its clone nor the stored metadata names one. A
    * clone's site is asked for the folder of its script: the metadata's folder number is never put on the clone's site.
+   * When that site does not answer, the org's other addresses are not tried: a push meant for a test site that is down
+   * must not land on the live one.
+   * @throws an {@link Err.ScriptSiteUnreachableError} when the clone's site does not answer
    * @lastreviewed null
    */
   private async filesUrlAt(place: ScriptPlace): Promise<string | null> {
     const recorded = await this.recordedAt(place);
     if (place.repo) {
-      return filesUrlOf(place.repo, this.ctx.sessionManager);
+      try {
+        return await filesUrlOf(place.repo, this.ctx.sessionManager);
+      } catch (error) {
+        // The org may have come from the cache. A site that answers has a reason of its own: a refusal, no sign-in.
+        try {
+          await this.askOrgOf(new URL(place.repo.origin));
+        } catch {
+          throw new Err.ScriptSiteUnreachableError(place.draftPath, cloneUrlOf(place.repo), String(error));
+        }
+        throw error;
+      }
     }
     if (!recorded) {
       return null;
@@ -363,8 +391,8 @@ export class ScriptService {
 
   /**
    * The folder a command on a local path works in: the script's own when it is in the workspace, else the one it has,
-   * or would get, in that workspace. A folder that only has a `draft/` in it is not known to be the script's, so it is
-   * never the one: a pull into it would replace files that are nobody's copy of the script.
+   * or would get, in that workspace. The folder is the script's own when the clone in it or the stored metadata says so.
+   * Being in the script's org is not enough: a pull into it would replace files that are nobody's copy of the script.
    * @lastreviewed null
    */
   private async folderFor(
@@ -374,7 +402,8 @@ export class ScriptService {
   ): Promise<ScriptFolderTarget> {
     const U = await parser.getU();
     const within = path.relative(path.resolve(workspacePath), place.draftPath);
-    const isTheScripts = place.repo !== null || place.U === U;
+    const isTheScripts =
+      place.repo !== null || (place.U === U && (await this.recordedAt(place))?.webdavId === parser.webDavId);
     if (isTheScripts && within.split(path.sep)[0] !== ".." && !path.isAbsolute(within)) {
       return { U, rootPath: place.rootPath, draftPath: place.draftPath, inShape: place.U === U };
     }
@@ -591,10 +620,18 @@ export class ScriptService {
       return null;
     }
     const cloned = await clonedScriptAt(this.ctx, draftPath);
-    if (cloned && (cloned.key.toCompoundId() !== script.toCompoundId() || (await this.orgAt(cloned.origin)) !== U)) {
+    // The metadata has this very script for the folder, so a clone of the same id is of it when its site is gone.
+    const orgOfClone = (repo: ScriptRepoAddress) =>
+      this.orgOfClone(repo, draftPath).catch((error: unknown) => {
+        if (conflictingEntry && error instanceof Err.ScriptSiteUnreachableError) {
+          return U;
+        }
+        throw error;
+      });
+    if (cloned && (cloned.key.toCompoundId() !== script.toCompoundId() || (await orgOfClone(cloned)) !== U)) {
       this.ctx.prompt.error(
         `Pull aborted: the script "${await parser.getPlatformName()}" (${script.toCompoundId()}) goes into the folder ` +
-          `"${scriptName}", which holds a git clone of ${cloned.origin}/git/${cloned.key.toCompoundId()}. Nothing was changed. ` +
+          `"${scriptName}", which holds a git clone of ${cloneUrlOf(cloned)}. Nothing was changed. ` +
           `Move that folder, then pull again.`
       );
       return null;
@@ -1026,7 +1063,7 @@ export class ScriptService {
       const origin = await root.anyOrigin();
       return scriptKey.buildSetupUrl(origin);
     } catch (error) {
-      if (error instanceof Err.ScriptMismatchError) {
+      if (error instanceof Err.ScriptMismatchError || error instanceof Err.ScriptSiteUnreachableError) {
         throw error;
       }
       this.ctx.logger.error(`Error generating setup URL: ${error instanceof Error ? error.message : error}`);

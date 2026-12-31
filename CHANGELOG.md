@@ -10,9 +10,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Added
 
 - `core.component` creates, lists and updates custom components (ClickUp 1k5g91bvqmz). `create({ origin, repoName,
-displayName, summary, description, useCases })` makes the component and its git repo and returns its catalog row
+  displayName, summary, description, useCases })` makes the component and its git repo and returns its catalog row
   (`ComponentRecord`, with the id and the clone URL); `list({ origin, name? })` reads the catalog; `update({ repoUrl,
-… })` changes the catalog fields a publish does not copy, and is refused when someone else wrote the row in between.
+  … })` changes the catalog fields a publish does not copy, and is refused when someone else wrote the row in between.
   A create and an update are sent once. New errors: `Err.ComponentNameTakenError` (no other name is tried) and
   `Err.ComponentOutcomeUnknownError` (the answer does not tell whether the write took effect);
   `ComponentOperationError.nothingWritten` says when a refused create or update is certain to have written nothing. New
@@ -23,8 +23,11 @@ displayName, summary, description, useCases })` makes the component and its git 
   of the clone it is in. The `U######/<script>` folders with stored metadata work as before and are no longer needed: a
   script's folder can be moved or renamed, and a clone of the draft made with git alone works where it is (nothing is
   written beside it). An origin is used only when it is a script's repo over https. When the clone is of another script
-  than its folder is for (another id, or another org), `Err.ScriptMismatchError` stops the command. A folder that only
-  has a `draft/` in it is never pulled into.
+  than its folder is for (another id, or another org), `Err.ScriptMismatchError` stops the command; when the clone's site
+  does not answer, `Err.ScriptSiteUnreachableError` does, and no other address is tried. A clone above a
+  `U######/<script>` folder, at the root of a drive or of another user of the computer is not used.
+- **`pullCurrent` never replaces files in a folder that nothing says is the script's** (no clone of it, no stored
+  metadata): the script goes into its own folder in the workspace.
 - **`pull` and `push` take a script's git clone URL or its id** (b6p-cli#52), besides its `files/` URL. An id needs the
   new `host` option, or for a push the clone in `rootPath`; without either, `Err.ScriptSiteMissingError`.
 - `ScriptService.workspaceOf`, `parseScriptRepoUrl` and `executePush`'s `draftPath` option.
@@ -36,8 +39,8 @@ displayName, summary, description, useCases })` makes the component and its git 
   script is not known still gets the question, and the answer now works.
 - `push` works with a `rootPath` that is not under `U######/<script>`.
 - A pull into a folder that holds a clone of another script stops before anything is changed.
-- A git clone made by hand whose line endings git converted when it checked the files out (`core.autocrlf`, on by default in Git for
-  Windows) is refused with `GitLineEndingsError`: a push would store the converted files.
+- A git clone made by hand whose files have converted line endings (by git's `core.autocrlf`, on by default in Git for
+  Windows, or by an editor) is refused with `GitLineEndingsError`: a push would store the converted files.
 
 ### Fixed
 

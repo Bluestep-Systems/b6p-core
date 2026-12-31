@@ -259,6 +259,104 @@ test("a folder that only has a draft/ in it is left alone by a pull: the script 
   assert.ok(fs.existsSync(path.join(s.workspace, U, "MyScript", "draft", ".git")));
 });
 
+test("a folder in the script's org that nothing says is the script's is left alone by a pull and an audit", async () => {
+  const s = setup();
+  await s.service.pull({ formulaUrl: s.url, workspacePath: s.workspace });
+  const typed = setup({ typed: s.url, workspace: s.workspace });
+  typed.ctx.sessionManager = s.ctx.sessionManager;
+  typed.ctx.scriptMetadataStore = s.store;
+  const draft = path.join(s.workspace, U, "MyScript-backup", "draft");
+  fs.mkdirSync(draft, { recursive: true });
+  fs.writeFileSync(path.join(draft, "main.ts"), "my backup\n");
+  const at = { filePath: draft, workspacePath: s.workspace };
+  assert.deepStrictEqual((await typed.service.audit(at)).changedFiles, [], "the audit is of the script's own folder");
+  assert.notStrictEqual(await typed.service.pullCurrent(at), null);
+  assert.strictEqual(fs.readFileSync(path.join(draft, "main.ts"), "utf8"), "my backup\n");
+  assert.deepStrictEqual(fs.readdirSync(path.dirname(draft)), ["draft"]);
+  assert.strictEqual(s.store.findByWebdavId(U, s.webdavId).scriptName, "MyScript");
+});
+
+test("a clone whose site does not answer: an error that names it, no other address is tried, and a pull by URL works", async () => {
+  const { Err } = require("../dist/Err.js");
+  for (const cached of [false, true]) {
+    const s = setup();
+    await s.service.pull({ formulaUrl: s.url, workspacePath: s.workspace });
+    const draft = path.join(s.workspace, U, "MyScript", "draft");
+    const config = path.join(draft, ".git", "config");
+    const gone = `https://gone.invalid/git/${s.repo}`;
+    fs.writeFileSync(config, fs.readFileSync(config, "utf8").replace(/url = \S+/, `url = ${gone}`));
+    if (cached) {
+      await s.orgCache.rememberHost(U, new URL("https://gone.invalid/"));
+    }
+    edit(draft);
+    const at = { filePath: draft, workspacePath: s.workspace };
+    s.said.asked.length = 0;
+    for (const attempt of [
+      () => s.service.audit(at),
+      () => s.service.pullCurrent(at),
+      () => s.service.pushCurrent({ filePath: draft, author }),
+      ...(cached ? [] : [() => s.service.getSetupUrl(at)]),
+    ]) {
+      const e = await failure(attempt());
+      assert.ok(e instanceof Err.ScriptSiteUnreachableError, `${e.name}: ${e.message}`);
+      assert.strictEqual(e.path, draft);
+      assert.strictEqual(e.cloned, gone);
+    }
+    assert.deepStrictEqual([...new Set(s.said.asked)], ["gone.invalid"]);
+    assert.notStrictEqual(await s.service.pull({ formulaUrl: s.url, workspacePath: s.workspace }), null);
+    await forget(s);
+    if (!cached) {
+      const e = await failure(s.service.pull({ formulaUrl: s.url, workspacePath: s.workspace }));
+      assert.ok(e instanceof Err.ScriptSiteUnreachableError, "nothing says the clone is of this org's script");
+    }
+  }
+});
+
+test("a script's own U######/<script> folder is never taken for a script cloned above it", async () => {
+  const outer = setup();
+  const clone = await bareClone(outer);
+  const inner = setup({ name: "Inner", workspace: path.join(clone, "nested"), hostSetting: true });
+  const draft = path.join(inner.workspace, U, "Inner", "draft");
+  fs.mkdirSync(draft, { recursive: true });
+  edit(draft);
+  const { ScriptKey } = require("../dist/data/ScriptKey.js");
+  const [classid, seqnum] = inner.repo.split("___");
+  await inner.store.whenReady();
+  await inner.store.upsert({
+    scriptName: "Inner",
+    U,
+    webdavId: inner.webdavId,
+    pushPullRecords: [],
+    scriptKey: new ScriptKey(classid, seqnum),
+  });
+  assert.match(await inner.service.getSetupUrl({ filePath: draft }), new RegExp(`_id=${inner.repo}$`));
+  assert.strictEqual(
+    (await inner.service.pushCurrent({ filePath: draft, author, overwrite: ["main.ts"] })).pushed,
+    true
+  );
+  assert.match(fs.readFileSync(path.join(draft, ".git", "config"), "utf8"), new RegExp(`/git/${inner.repo}`));
+});
+
+test("a clone of another user of this computer, above the path, is not used", async () => {
+  const { Err } = require("../dist/Err.js");
+  const s = setup();
+  const clone = await bareClone(s);
+  const filePath = path.join(clone, "main.ts");
+  assert.strictEqual(await s.service.workspaceOf(filePath), s.workspace);
+  if (process.getuid === undefined) {
+    return;
+  }
+  const lstat = async (p) => {
+    const stat = await fs.promises.lstat(p);
+    stat.uid = path.basename(p) === ".git" ? process.getuid() + 1 : stat.uid;
+    return stat;
+  };
+  s.ctx.gitFs = { ...fs, promises: { ...fs.promises, lstat } };
+  const e = await failure(s.service.pushCurrent({ filePath, author }));
+  assert.ok(e instanceof Err.ScriptFolderNotFoundError, `${e.name}: ${e.message}`);
+  assert.match(s.said.logs.join("\n"), /belongs to another user/);
+});
+
 test("a clone made with git alone in a folder called draft: what is beside it is not the script's", async () => {
   const s = setup({ gitignore: true });
   const clone = await bareClone(s, path.join("project", "draft"));
