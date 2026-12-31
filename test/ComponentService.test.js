@@ -797,7 +797,7 @@ test("create: an answer that does not tell is ComponentOutcomeUnknownError with 
     ["null with no error", { data: { createCustomComponent: null } }],
     ["an empty list", { data: { createCustomComponent: [] } }],
     ["a row with no id", { data: { createCustomComponent: [{ ...ROW, topId: null }] } }],
-    ["an internal error", refusal("An unexpected server error occurred.", "INTERNAL")],
+    ["an internal error with no word on the transaction", refusal("An unexpected server error occurred.", "INTERNAL")],
     ["an error with no code", { data: null, errors: [{ message: "boom" }] }],
     ["an error reading the result", refusal("no", "FORBIDDEN", ["createCustomComponent", 0, "gitCloneUrl"])],
   ]) {
@@ -811,6 +811,44 @@ test("create: an answer that does not tell is ComponentOutcomeUnknownError with 
       return true;
     });
     assert.strictEqual(calls.length, 1, name);
+  }
+});
+
+test("create: an internal error the platform rolled back wrote nothing", async () => {
+  const { service } = makeService([
+    {
+      ...refusal("An unexpected server error occurred.", "INTERNAL"),
+      extensions: { bluestepTransaction: { committed: false, message: "rolled back" } },
+    },
+  ]);
+  await assert.rejects(service.create(NEW), (e) => e instanceof Err.ComponentOperationError && e.nothingWritten);
+});
+
+test("a refused publish or build never claims that nothing was written", async () => {
+  // The platform can refuse a publish after it has moved master, with the code of a plain refusal.
+  const refused = {
+    data: null,
+    errors: [{ message: "Publish promoted master but failed while stamping", extensions: { code: "PRECONDITION" } }],
+    extensions: { bluestepTransaction: { committed: false } },
+  };
+  for (const verb of ["publish", "build"]) {
+    const { service } = makeService([CATALOG, refused]);
+    await assert.rejects(
+      service[verb]({ repoUrl: REPO_URL }),
+      (e) => e instanceof Err.ComponentOperationError && e.fromPlatform && e.nothingWritten === false,
+      verb
+    );
+  }
+});
+
+test("create: a name shaped like a token is masked in what is thrown", async () => {
+  const token = "b6p_g_" + "F".repeat(32);
+  for (const body of [{ __httpStatus: 502 }, refusal("The repoName given is already used by another component.", "PRECONDITION")]) {
+    const { service } = makeService([body]);
+    await assert.rejects(service.create({ ...NEW, repoName: token }), (e) => {
+      assert.ok(!e.message.includes(token) && !e.repoName.includes(token), e.message);
+      return true;
+    });
   }
 });
 
@@ -847,13 +885,16 @@ test("list returns every row; a component with no repo has repoUrl null", async 
 });
 
 test("list with a name matches repo or display name, in any case, with `.`, `-`, `_` and blanks alike", async () => {
-  const other = { ...ROW, topId: "120190___9", displayName: "Sales", repoName: "revenue-tile" };
+  const other = { ...ROW, topId: "120190___9", displayName: "Médicas 日本", repoName: "revenue-tile" };
   for (const [name, ids] of [
     ["task-board", ["120190___7"]],
     ["TASK_BOARD", ["120190___7"]],
     ["task board", ["120190___7"]],
     ["board", ["120190___7"]],
-    ["sales", ["120190___9"]],
+    ["MÉDICAS", ["120190___9"]],
+    ["日本", ["120190___9"]],
+    ["中国", []],
+    ["é", ["120190___9"]],
     ["nothing-like-it", []],
   ]) {
     const { service } = makeService([{ data: { customComponents: [ROW, other] } }]);
@@ -902,6 +943,10 @@ test("update: an unknown component, or a row with no version, sends no write; a 
     (e) => e instanceof Err.ComponentOperationError && /carries no version/.test(e.message)
   );
   assert.strictEqual(noVersion.calls.length, 1);
+
+  const noRead = makeService([{ __httpStatus: 502 }]);
+  await assert.rejects(noRead.service.update({ repoUrl: ROW.gitCloneUrl, summary: "x" }), Err.ComponentHttpError);
+  assert.strictEqual(noRead.calls.length, 1);
 
   const lost = makeService([VERSIONS, { __httpStatus: 504 }]);
   await assert.rejects(

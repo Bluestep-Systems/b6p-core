@@ -15,7 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   … })` changes the catalog fields a publish does not copy, and is refused when someone else wrote the row in between.
   A create and an update are sent once. New errors: `Err.ComponentNameTakenError` (no other name is tried) and
   `Err.ComponentOutcomeUnknownError` (the answer does not tell whether the write took effect);
-  `ComponentOperationError.nothingWritten` says when a refusal is certain to have written nothing. New exported types:
+  `ComponentOperationError.nothingWritten` says when a refused create or update is certain to have written nothing. New
+  exported types:
   `ComponentRecord`, `ComponentCatalogFields`, `ComponentCreateOptions`, `ComponentUpdateOptions`.
 
 ## [1.16.0] - 2026-12-18

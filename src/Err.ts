@@ -1869,11 +1869,14 @@ export namespace Err {
    * With `fromPlatform` true the platform refused: `messages` carries its own GraphQL error messages verbatim (a
    * publish refusal says exactly what gate failed) and `codes` their `extensions.code` values (`FORBIDDEN`, for
    * one), without repeats. With `fromPlatform` false the answer was malformed (a non-JSON body, a non-object
-   * envelope, `data: null`, a missing root field) and the message is this client's own diagnosis: the outcome of
-   * the operation is then unknown, and a consumer must not present the message as the platform's.
+   * envelope, `data: null`, a missing root field) and the message is this client's own diagnosis, which a consumer
+   * must not present as the platform's: the outcome of a build or a publish is then unknown. A create or an update
+   * whose outcome is unknown is {@link ComponentOutcomeUnknownError} instead.
    *
-   * `nothingWritten` is true only when every error of the answer is a refusal the platform makes before it commits
-   * anything (a code such as `FORBIDDEN` or `PRECONDITION`, about the operation and not about one field of its result).
+   * `nothingWritten` is set for a create or an update only, when the platform rolled it back or every error is a
+   * refusal it makes before it commits (a code such as `FORBIDDEN` or `PRECONDITION`, about the operation and not
+   * about one field of its result). It is false for every other operation and says nothing there: a publish can be
+   * refused after it has moved the published branch.
    * @lastreviewed null
    */
   export class ComponentOperationError extends ComponentError {
@@ -1881,7 +1884,7 @@ export namespace Err {
     readonly fromPlatform: boolean;
     /** The platform's error codes, without repeats; empty when it sent none. @lastreviewed null */
     readonly codes: readonly string[];
-    /** Whether the platform's answer says for certain that the operation wrote nothing. @lastreviewed null */
+    /** Whether a create or an update is certain to have written nothing. @lastreviewed null */
     readonly nothingWritten: boolean;
     constructor(
       public readonly messages: string[],

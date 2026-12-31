@@ -161,6 +161,8 @@ interface GqlErrorEntry {
 interface GqlEnvelope<T> {
   data?: T | null;
   errors?: GqlErrorEntry[];
+  /** `committed: false` when the platform rolled the request's transaction back @lastreviewed null */
+  extensions?: { bluestepTransaction?: { committed?: unknown } };
 }
 
 /** The selection set requested for every `ComponentBuildStatus` answer. @lastreviewed null */
@@ -172,8 +174,8 @@ const BUILD_STATUS_FIELDS = `buildId ref sha state
 const RECORD_FIELDS = "topId displayName repoName gitCloneUrl summary description useCases";
 
 /**
- * The error codes the platform gives a write it refused before committing anything. `INTERNAL` is left out on
- * purpose: an unexpected server error says nothing certain about the write.
+ * The error codes the platform gives a create or an update it refused before committing anything. `INTERNAL` is left
+ * out on purpose: by itself, an unexpected server error says nothing certain about the write.
  * @lastreviewed null
  */
 const REFUSAL_CODES: ReadonlySet<string> = new Set([
@@ -305,7 +307,7 @@ export class ComponentService {
       );
     } catch (e) {
       if (e instanceof Err.ComponentOperationError && e.messages.some((m) => NAME_TAKEN.test(m))) {
-        throw new Err.ComponentNameTakenError(repoName, e.messages, e.codes);
+        throw new Err.ComponentNameTakenError(redactTokenShapes(repoName), e.messages, e.codes);
       }
       throw e;
     }
@@ -315,8 +317,8 @@ export class ComponentService {
 
   /**
    * The components of the tenant's catalog that the caller may see, in the platform's order (by name). With `name`,
-   * only those whose repo name or display name contains it, in any case and with every character other than letters,
-   * digits, `_` and `$` read as `_`: the way the platform decides that two repo names clash.
+   * only those whose repo name or display name contains it, in any case and with blanks, `.`, `-` and `_` alike: the
+   * platform takes two repo names that differ only in those for the same.
    * @throws Err.ComponentUrlError when `origin` is not an https origin
    * @lastreviewed null
    */
@@ -338,10 +340,12 @@ export class ComponentService {
    * version of the row read just before it, so the platform refuses it (`CONCURRENT_MODIFICATION`) when someone else
    * wrote the row in between.
    *
-   * The request is sent once, never repeated.
+   * The write is sent once, never repeated. Only `ComponentOutcomeUnknownError` leaves the outcome open: every other
+   * error, those of the read before the write included, means that nothing was changed.
    * @throws Err.ComponentNotFoundError when the repo name is not in the catalog
-   * @throws Err.ComponentOperationError when the platform refused; nothing was changed
-   * @throws Err.ComponentOutcomeUnknownError when the answer does not tell; {@link list} does
+   * @throws Err.ComponentOperationError when the platform refused, or the read's answer was malformed
+   * @throws Err.ComponentHttpError when the read got no GraphQL answer
+   * @throws Err.ComponentOutcomeUnknownError when the write's answer does not tell; {@link list} does
    * @lastreviewed null
    */
   async update(opts: ComponentUpdateOptions): Promise<ComponentRecord> {
@@ -528,7 +532,7 @@ export class ComponentService {
 
   /** A name as {@link list} compares it. @lastreviewed null */
   private static foldName(name: string): string {
-    return name.replace(/[^A-Za-z0-9_$]/g, "_").toLowerCase();
+    return name.replace(/[\s.-]/g, "_").toLowerCase();
   }
 
   /**
@@ -554,14 +558,20 @@ export class ComponentService {
         origin,
         query,
         { inputs: [input] },
-        0
+        0,
+        true
       );
       return ComponentService.toRecord(ComponentService.requireResult(field, data[field])[0]);
     } catch (e) {
       if (e instanceof Err.ComponentOperationError && e.nothingWritten) {
         throw e;
       }
-      throw new Err.ComponentOutcomeUnknownError(operation, repoName, ComponentService.firstLine(e), e);
+      throw new Err.ComponentOutcomeUnknownError(
+        operation,
+        redactTokenShapes(repoName),
+        ComponentService.firstLine(e),
+        e
+      );
     }
   }
 
@@ -690,6 +700,8 @@ export class ComponentService {
    * those are the platform's answer, not a transport failure.
    * @param retries Passed to the session manager's retrying fetch; `0` for a request that must not be repeated
    * after a failure (`csrfFetch` still sends once more a request the server refused as anonymous: it did not run)
+   * @param rowWrite Whether the operation only writes catalog rows, in the request's one transaction, so that a refusal
+   * means nothing was written. Never for a publish: it moves a git branch first, and can be refused after that
    * @throws Err.ComponentOperationError with the platform's messages and codes on any GraphQL error, and with this
    * client's own diagnosis on a 200 that is no GraphQL answer
    * @throws Err.ComponentHttpError on a non-OK answer that carries no GraphQL errors
@@ -699,7 +711,8 @@ export class ComponentService {
     origin: string,
     query: string,
     variables: Record<string, unknown>,
-    retries?: number
+    retries?: number,
+    rowWrite = false
   ): Promise<T> {
     const response = await this.ctx.sessionManager.csrfFetch(
       new URL(ApiEndpoints.GQL, origin),
@@ -735,7 +748,10 @@ export class ComponentService {
       throw new Err.ComponentOperationError(messages, {
         fromPlatform: true,
         codes: [...new Set(codes)],
-        nothingWritten: envelope.errors.every((e) => ComponentService.isRefusal(e)),
+        nothingWritten:
+          rowWrite &&
+          (envelope.extensions?.bluestepTransaction?.committed === false ||
+            envelope.errors.every((e) => ComponentService.isRefusal(e))),
       });
     }
     if (!response.ok) {
