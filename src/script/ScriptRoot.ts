@@ -114,8 +114,8 @@ export class ScriptRoot {
           })();
 
         // The folder's name, not the one the platform's name would give: the entry is looked up by the folder. A folder
-        // that is not looked up by name leaves the name free for the one a pull would make.
-        const scriptName = this.known ? await this.scriptParser.getScriptName() : pathScriptName;
+        // that is not looked up by name takes none, so it stays free for a script that is pulled under it.
+        const scriptName = this.known ? "" : pathScriptName;
         // The script is in another folder too (a second workspace): there is one entry per script, and its records, by
         // full path, stay true for that folder.
         const pushPullRecords = this.ctx.scriptMetadataStore.findByWebdavId(U, webdavId)?.pushPullRecords ?? [];

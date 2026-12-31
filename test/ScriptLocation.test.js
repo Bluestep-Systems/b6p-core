@@ -30,6 +30,7 @@ async function pulledAt(s, to) {
 async function bareClone(s, name = "my-clone") {
   const place = await pulledAt(s, ["elsewhere", "MyScript"]);
   const clone = path.join(s.workspace, name);
+  fs.mkdirSync(path.dirname(clone), { recursive: true });
   fs.renameSync(path.join(place, "draft"), clone);
   fs.rmSync(place, { recursive: true });
   return clone;
@@ -138,6 +139,8 @@ test("a clone whose line endings git converted is refused before anything is sen
     assert.ok(e instanceof GitLineEndingsError, `${e.name}: ${e.message}`);
     assert.deepStrictEqual(e.paths, ["main.ts"]);
   }
+  fs.appendFileSync(file, "// edited too\r\n");
+  assert.ok((await failure(s.service.pushCurrent({ filePath: clone, author }))) instanceof GitLineEndingsError);
   assert.strictEqual(fs.readFileSync(exclude, "utf8"), "", "nothing was changed");
   fs.writeFileSync(exclude, marked);
   assert.deepStrictEqual((await s.service.audit(at)).changedFiles, ["my-clone/main.ts"], "an edit in b6p's own clone");
@@ -213,12 +216,103 @@ test("a folder whose clone is of another script than its metadata says stops a p
   assert.match(e.message, new RegExp(b.repo));
 });
 
+test("a clone from another org with the same script id stops push, audit and pull, and nothing is sent", async () => {
+  const { Err } = require("../dist/Err.js");
+  for (const withMetadata of [true, false]) {
+    const s = setup();
+    await s.service.pull({ formulaUrl: s.url, workspacePath: s.workspace });
+    const draft = path.join(s.workspace, U, "MyScript", "draft");
+    const config = path.join(draft, ".git", "config");
+    fs.writeFileSync(config, fs.readFileSync(config, "utf8").replace("127.0.0.1", "localhost"));
+    edit(draft);
+    if (!withMetadata) {
+      await forget(s);
+    }
+    const at = { filePath: draft, workspacePath: s.workspace };
+    for (const attempt of [
+      () => s.service.pushCurrent({ filePath: draft, author }),
+      () => s.service.audit(at),
+      () => s.service.pullCurrent(at),
+      () => s.service.getSetupUrl(at),
+    ]) {
+      const e = await failure(attempt());
+      assert.ok(e instanceof Err.ScriptMismatchError, `${e.name}: ${e.message}`);
+      assert.match(e.message, new RegExp(`localhost\\S*/git/${s.repo}.*of ${U}`));
+    }
+    assert.strictEqual(await s.service.pull({ formulaUrl: s.url, workspacePath: s.workspace }), null);
+    assert.match(s.said.errors.join("\n"), /holds a git clone of http:\/\/localhost/);
+    assert.deepStrictEqual(s.said.lookups, []);
+  }
+});
+
+test("a folder that only has a draft/ in it is left alone by a pull: the script goes into the workspace", async () => {
+  const s = setup();
+  const typed = setup({ typed: s.url, workspace: s.workspace });
+  typed.ctx.sessionManager = s.ctx.sessionManager;
+  const draft = path.join(s.workspace, "novel", "draft");
+  fs.mkdirSync(draft, { recursive: true });
+  fs.writeFileSync(path.join(draft, "main.ts"), "chapter one\n");
+  assert.strictEqual(await typed.service.workspaceOf(draft), null);
+  await typed.service.pullCurrent({ filePath: draft, workspacePath: s.workspace });
+  assert.strictEqual(fs.readFileSync(path.join(draft, "main.ts"), "utf8"), "chapter one\n");
+  assert.deepStrictEqual(fs.readdirSync(path.join(s.workspace, "novel")), ["draft"]);
+  assert.ok(fs.existsSync(path.join(s.workspace, U, "MyScript", "draft", ".git")));
+});
+
+test("a clone made with git alone in a folder called draft: what is beside it is not the script's", async () => {
+  const s = setup({ gitignore: true });
+  const clone = await bareClone(s, path.join("project", "draft"));
+  await forget(s);
+  const project = path.dirname(clone);
+  fs.writeFileSync(path.join(project, ".gitignore"), "**/main.ts\n.env\n");
+  edit(clone);
+  assert.deepStrictEqual((await s.service.audit({ filePath: project, workspacePath: s.workspace })).changedFiles, [
+    "draft/main.ts",
+  ]);
+  assert.strictEqual((await s.service.pushCurrent({ filePath: project, author })).pushed, true);
+  await s.service.pullCurrent({ filePath: clone, workspacePath: s.workspace });
+  assert.deepStrictEqual(fs.readdirSync(project).sort(), [".gitignore", "draft"]);
+  assert.strictEqual(fs.readFileSync(path.join(project, ".gitignore"), "utf8"), "**/main.ts\n.env\n");
+});
+
+test("a moved script's folder: a .gitignore of the user's own is kept and reported, declarations are refreshed", async () => {
+  const s = setup({ gitignore: true });
+  const place = await pulledAt(s, ["scripts", "MyScript"]);
+  await forget(s);
+  fs.writeFileSync(path.join(place, ".gitignore"), ".env\n");
+  fs.writeFileSync(path.join(place, "declarations", "lib.d.ts"), "old\n");
+  const pulled = await s.service.pullCurrent({ filePath: place, workspacePath: s.workspace });
+  assert.deepStrictEqual(pulled.keptLocalPaths, [path.join(place, ".gitignore")]);
+  assert.strictEqual(fs.readFileSync(path.join(place, ".gitignore"), "utf8"), ".env\n");
+  assert.notStrictEqual(fs.readFileSync(path.join(place, "declarations", "lib.d.ts"), "utf8"), "old\n");
+});
+
+test("a script pulled in a folder of its own does not take the name from another script", async () => {
+  const persistence = memoryPersistence();
+  const a = setup({ name: "Same", persistence });
+  await a.service.pull({ formulaUrl: a.url, workspacePath: a.workspace });
+  const place = path.join(a.workspace, "scripts", "Same");
+  fs.mkdirSync(path.dirname(place));
+  fs.renameSync(path.join(a.workspace, U, "Same"), place);
+  await a.store.remove(U, a.webdavId);
+  await a.service.pullCurrent({ filePath: place, workspacePath: a.workspace });
+  const b = setup({ name: "Same", persistence, workspace: a.workspace });
+  assert.notStrictEqual(await b.service.pull({ formulaUrl: b.url, workspacePath: b.workspace }), null);
+  for (const [s, at] of [
+    [a, place],
+    [b, path.join(a.workspace, U, "Same")],
+  ]) {
+    edit(path.join(at, "draft"));
+    assert.strictEqual((await s.service.pushCurrent({ filePath: at, author })).pushed, true);
+  }
+});
+
 test("a pull into a folder that holds a clone of another script stops, naming both", async () => {
   const s = setup();
   const other = setup();
   await other.service.pull({ formulaUrl: other.url, workspacePath: s.workspace });
   assert.strictEqual(await s.service.pull({ formulaUrl: s.url, workspacePath: s.workspace }), null);
-  assert.match(s.said.errors.join("\n"), new RegExp(`${s.repo}.*holds a git clone of script ${other.repo}`));
+  assert.match(s.said.errors.join("\n"), new RegExp(`${s.repo}.*holds a git clone of \\S+/git/${other.repo}`));
 });
 
 test("pullCurrent and pushCurrent with enableGit switch a WebDAV script without asking", async () => {
@@ -275,6 +369,19 @@ test("pull and push take a script by its id, with the site named or read from th
   const rootPath = path.join(s.workspace, U, "MyScript");
   edit(path.join(rootPath, "draft"));
   assert.strictEqual((await s.service.push({ targetUrl: s.repo, rootPath, author })).pushed, true);
+});
+
+test("a token in a typed address is neither logged nor shown", async () => {
+  const s = setup();
+  const secret = (url) => url.replace("http://", "http://someone:b6pt_example@");
+  for (const formulaUrl of [secret(`${site()}git/${s.repo}`), secret(s.url)]) {
+    await s.service.pull({ formulaUrl, workspacePath: s.workspace });
+    const rootPath = path.join(s.workspace, U, "MyScript");
+    edit(path.join(rootPath, "draft"));
+    assert.strictEqual((await s.service.push({ targetUrl: formulaUrl, rootPath, author })).pushed, true);
+  }
+  assert.ok(s.said.logs.length > 0);
+  assert.doesNotMatch(JSON.stringify(s.said), /b6pt_example/);
 });
 
 test("an id with no site to look it up on is refused with the ways to name one", async () => {

@@ -14,6 +14,7 @@ const { OrgCache } = require("../../dist/cache/OrgCache.js");
 const { ScriptUrlParser } = require("../../dist/data/ScriptUrlParser.js");
 
 const U = "U100001";
+const OTHER_U = "U200002";
 const noop = () => {};
 const logger = { debug: noop, info: noop, warn: noop, error: noop };
 const stub = createStub();
@@ -55,6 +56,7 @@ const diskFs = {
 /**
  * A workspace and a ScriptService over one stand-in script.
  * @param o.answer picks the answer to a question with options (default: the first, as --yes does)
+ * @param o.gitignore whether the script has a root `.gitignore` on the platform
  * @param o.typed the answer to every question for a text
  * @param o.name what the platform answers as the script's display name (`platform.name` changes it later)
  */
@@ -63,7 +65,7 @@ function setup(o = {}) {
   const repo = `654015___${seqnum}`;
   stub.addRepo(repo, o.repo);
   const platform = { name: "MyScript", grandparents: undefined, ...o };
-  const said = { errors: [], warns: [], infos: [], questions: [], confirms: [], blueHq: [], lookups: [] };
+  const said = { logs: [], errors: [], warns: [], infos: [], questions: [], confirms: [], blueHq: [], lookups: [] };
   const prompt = {
     confirm: async (message, options, how) => {
       said.questions.push(message);
@@ -83,7 +85,7 @@ function setup(o = {}) {
   const webdavId = o.webdavId ?? String(100_000 + n);
   const listing =
     `<D:multistatus xmlns:D="DAV:">` +
-    ["", "draft/", "declarations/lib.d.ts"]
+    ["", "draft/", "declarations/lib.d.ts", ...(o.gitignore ? [".gitignore"] : [])]
       .map((p) => `<D:response><D:href>/files/${webdavId}/${p}</D:href></D:response>`)
       .join("") +
     `</D:multistatus>`;
@@ -109,7 +111,8 @@ function setup(o = {}) {
         )
       );
     },
-    plainFetch: async () => new Response(U),
+    // The stand-in is two orgs' sites: 127.0.0.1 is U's, localhost another org's with the same ids.
+    plainFetch: async (url) => new Response(new URL(url).hostname === "localhost" ? OTHER_U : U),
     fetch: async (url, init) => {
       if (init?.method === "PROPFIND") {
         return new Response(listing);
@@ -139,7 +142,7 @@ function setup(o = {}) {
     gitEnv: {},
     ...(o.gitFetch ? { gitFetch: o.gitFetch } : {}),
     prompt,
-    logger,
+    logger: { ...logger, info: (m) => said.logs.push(m) },
     progress: { withProgress: async (tasks) => Promise.all(tasks.map((t) => t.execute())) },
     sessionManager,
     scriptMetadataStore: store,

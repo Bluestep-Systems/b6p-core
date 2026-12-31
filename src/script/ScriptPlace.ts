@@ -1,11 +1,10 @@
 import * as path from "path";
 import { B6PUri } from "../B6PUri";
 import { FolderNames, SpecialFiles } from "../constants";
-import { DownstairsPathParser } from "../data/DownstairsPathParser";
 import type { ScriptRepoAddress } from "../data/ScriptAddress";
-import { Err } from "../Err";
 import { clonedScriptAt } from "./GitSync";
 import type { ScriptContext } from "./ScriptContext";
+import { scriptRootOf, shapeOf } from "./ScriptShape";
 
 /**
  * Where a script is on this machine.
@@ -46,22 +45,6 @@ const OWN_NAMES: readonly string[] = [
   SpecialFiles.GITIGNORE,
 ];
 
-/**
- * The script folder and org a path names by its shape alone (`…/<U######>/<script>[/draft/…]`), or `null`.
- * @lastreviewed null
- */
-export function shapeOf(fsPath: string): { rootPath: string; U: string } | null {
-  try {
-    const parsed = new DownstairsPathParser(fsPath);
-    return { rootPath: parsed.getShavedName(), U: parsed.U };
-  } catch (error) {
-    if (error instanceof Err.InvalidUriStructureError) {
-      return null;
-    }
-    throw error;
-  }
-}
-
 function placeAt(rootPath: string | null, draftPath: string, repo: ScriptRepoAddress | null): ScriptPlace {
   const shape = rootPath === null ? null : shapeOf(rootPath);
   return { rootPath, draftPath, U: shape && shape.rootPath === rootPath ? shape.U : null, repo };
@@ -87,14 +70,14 @@ export async function scriptPlaceOf(ctx: ScriptContext, fsPath: string): Promise
   for (const dir of above) {
     const here = await clonedScriptAt(ctx, dir);
     if (here) {
-      return placeAt(path.basename(dir) === FolderNames.DRAFT ? path.dirname(dir) : null, dir, here);
+      return placeAt(await scriptRootOf(ctx, dir), dir, here);
     }
     const [within] = path.relative(dir, start).split(path.sep);
     if (within === "" || OWN_NAMES.includes(within)) {
       const draftPath = path.join(dir, FolderNames.DRAFT);
       const below = await clonedScriptAt(ctx, draftPath);
       if (below) {
-        return placeAt(dir, draftPath, below);
+        return placeAt(await scriptRootOf(ctx, draftPath), draftPath, below);
       }
     }
   }

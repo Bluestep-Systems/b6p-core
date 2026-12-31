@@ -22,6 +22,7 @@ import { parseCloneOrigin, type ScriptRepoAddress } from "../data/ScriptAddress"
 import type { ScriptKey } from "../data/ScriptKey";
 import { Err } from "../Err";
 import type { ScriptContext } from "./ScriptContext";
+import { scriptRootOf } from "./ScriptShape";
 
 /**
  * The `origin` branch of the platform's draft, as `ScriptRepo` resolves it.
@@ -446,19 +447,11 @@ export async function clonedScriptAt(ctx: ScriptContext, dir: string): Promise<S
 }
 
 /**
- * The script's folder around a draft folder, or `undefined` for a clone of the draft alone: what is around that one is
- * not the script's.
- * @lastreviewed null
- */
-function scriptRootOf(draftPath: string): string | undefined {
-  return path.basename(draftPath) === FolderNames.DRAFT ? path.dirname(draftPath) : undefined;
-}
-
-/**
  * Refuses a clone git itself made with converted line endings (`core.autocrlf`, the default of Git for Windows): b6p
  * works on the exact bytes, so every converted file would read as edited, and a push would store the converted ones.
  * Only a clone b6p has not worked in yet is looked at; the ones it makes are never converted.
- * @throws {GitLineEndingsError} when a file differs from the clone's own draft commit only in its line endings
+ * @throws {GitLineEndingsError} when a file has converted line endings only, or every line of it does (an edited one),
+ *   and the clone's own draft commit has none
  * @lastreviewed null
  */
 async function requireUnconverted(repo: ScriptRepo, files: WorkTreeFiles, draftPath: string): Promise<void> {
@@ -476,8 +469,10 @@ async function requireUnconverted(repo: ScriptRepo, files: WorkTreeFiles, draftP
       continue;
     }
     const committed = Buffer.from(await repo.readFile(DRAFT_BRANCH, relative));
-    const unconverted = Buffer.from(Buffer.from(local).toString("latin1").replace(/\r\n/g, "\n"), "latin1");
-    if (!committed.includes("\r") && sameBytes(unconverted, committed)) {
+    const text = Buffer.from(local).toString("latin1");
+    const unconverted = Buffer.from(text.replace(/\r\n/g, "\n"), "latin1");
+    const everyLine = committed.includes("\n") && !/(^|[^\r])\n/.test(text);
+    if (!committed.includes("\r") && (everyLine || sameBytes(unconverted, committed))) {
       converted.push(relative);
     }
   }
@@ -751,7 +746,7 @@ async function pullDraftInner(
   tracker: SwitchTracker
 ): Promise<DraftPullOutcome> {
   const { ctx, draftPath } = target;
-  const scriptRoot = scriptRootOf(draftPath);
+  const scriptRoot = (await scriptRootOf(ctx, draftPath)) ?? undefined;
   const overwrite = new Set(options.overwrite ?? []);
   const keptLocalPaths: string[] = [];
   let switchedToGit = false;
@@ -1255,7 +1250,7 @@ async function pushDraftInner(
   tracker: SwitchTracker
 ): Promise<DraftPushOutcome> {
   const { ctx, draftPath } = target;
-  const scriptRoot = scriptRootOf(draftPath);
+  const scriptRoot = (await scriptRootOf(ctx, draftPath)) ?? undefined;
   const probe = await openRepo(target, draftPath, options.author);
 
   const hasGit = await files.exists(path.join(draftPath, GIT_DIR));

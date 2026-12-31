@@ -16,7 +16,7 @@ import type { ScriptContext } from "./ScriptContext";
 import type { FileSystem } from "../providers";
 import { resolveGitIdentity } from "./GitIdentity";
 import { pushDraft, type LastSyncedLookup, type PublishRefusal } from "./GitSync";
-import { shapeOf } from "./ScriptPlace";
+import { shapeOf } from "./ScriptShape";
 import type { ScriptRoot } from "./ScriptRoot";
 import { typeCheckErrorsOf, type TypeCheckError } from "./ServerCompile";
 

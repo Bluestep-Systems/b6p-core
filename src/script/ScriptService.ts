@@ -3,7 +3,8 @@ import { B6PUri } from "../B6PUri";
 import { filesUrlOf, parseScriptAddress } from "../data/ScriptAddress";
 import { ScriptUrlParser } from "../data/ScriptUrlParser";
 import type { BuildFastForward, DraftBuildRefusalReason, GitIdentity } from "@bluestep-systems/b6p-core-bsjs-git";
-import { FolderNames } from "../constants";
+import { FolderNames, SpecialFiles } from "../constants";
+import { OrgWorker } from "../data/OrgWorker";
 import { Err } from "../Err";
 import type { ScriptMetaData } from "../types";
 import type { PublishRefusal } from "./GitSync";
@@ -20,7 +21,8 @@ import {
 import { executePush, legacySyncRecords, type BuildIncomplete, type PushResult } from "./push";
 import type { ScriptContext } from "./ScriptContext";
 import { ScriptFactory } from "./ScriptFactory";
-import { scriptPlaceOf, shapeOf, type ScriptPlace } from "./ScriptPlace";
+import { scriptPlaceOf, type ScriptPlace } from "./ScriptPlace";
+import { shapeOf } from "./ScriptShape";
 
 /**
  * Result returned by {@link ScriptService.audit}.
@@ -262,13 +264,26 @@ export class ScriptService {
 
   /**
    * The `files/` URL of what a caller typed: such a URL as it is, or a script's git clone URL or id looked up on its
-   * site.
+   * site. A user name or token in it is dropped: the answer may be logged.
    * @param site The site an id alone is on
    * @lastreviewed null
    */
   private async filesUrlFrom(address: string, site?: string): Promise<string> {
     const repo = parseScriptAddress(address, site);
-    return repo ? filesUrlOf(repo, this.ctx.sessionManager) : address;
+    return repo ? filesUrlOf(repo, this.ctx.sessionManager) : address.replace(/^(\s*https?:\/\/)[^/]*@/i, "$1");
+  }
+
+  /**
+   * The org a site belongs to, from the org cache or asked of the site.
+   * @lastreviewed null
+   */
+  private async orgAt(origin: string): Promise<string> {
+    const { orgCache, sessionManager } = this.ctx;
+    await orgCache.whenReady();
+    const site = new URL(origin);
+    return (
+      orgCache.findUCacheOnly(site) ?? new OrgWorker(site, (url, init) => sessionManager.plainFetch(url, init)).getU()
+    );
   }
 
   /**
@@ -286,7 +301,8 @@ export class ScriptService {
 
   /**
    * The stored metadata of a place in the `<U######>/<script>` folders.
-   * @throws an {@link Err.ScriptMismatchError} when the place's clone is of another script
+   * @throws an {@link Err.ScriptMismatchError} when the place's clone is of another script, or of a script in another
+   *   org (an id is only unique in its org)
    * @lastreviewed null
    */
   private async recordedAt(place: ScriptPlace): Promise<ScriptMetaData | undefined> {
@@ -296,25 +312,29 @@ export class ScriptService {
     const store = this.ctx.scriptMetadataStore;
     await store.whenReady();
     const recorded = store.findByScriptName(place.U, path.basename(place.rootPath));
-    const recordedId = recorded?.scriptKey?.toCompoundId();
-    const clonedId = place.repo?.key.toCompoundId();
-    if (recordedId && clonedId && recordedId !== clonedId) {
-      throw new Err.ScriptMismatchError(place.draftPath, clonedId, recordedId);
+    if (place.repo) {
+      const recordedId = recorded?.scriptKey?.toCompoundId();
+      const clonedId = place.repo.key.toCompoundId();
+      if ((recordedId && recordedId !== clonedId) || (await this.orgAt(place.repo.origin)) !== place.U) {
+        throw new Err.ScriptMismatchError(
+          place.draftPath,
+          `${place.repo.origin}/git/${clonedId}`,
+          recordedId ? `script ${recordedId} of ${place.U}` : `a script of ${place.U}`
+        );
+      }
     }
     return recorded;
   }
 
   /**
-   * The `files/` URL of the script at a place, or `null` when neither its clone nor the stored metadata names one. The
-   * clone's own site is used when there is a clone.
+   * The `files/` URL of the script at a place, or `null` when neither its clone nor the stored metadata names one. A
+   * clone's site is asked for the folder of its script: the metadata's folder number is never put on the clone's site.
    * @lastreviewed null
    */
   private async filesUrlAt(place: ScriptPlace): Promise<string | null> {
     const recorded = await this.recordedAt(place);
     if (place.repo) {
-      return recorded?.scriptKey
-        ? `${place.repo.origin}/files/${recorded.webdavId}/`
-        : filesUrlOf(place.repo, this.ctx.sessionManager);
+      return filesUrlOf(place.repo, this.ctx.sessionManager);
     }
     if (!recorded) {
       return null;
@@ -343,7 +363,8 @@ export class ScriptService {
 
   /**
    * The folder a command on a local path works in: the script's own when it is in the workspace, else the one it has,
-   * or would get, in that workspace.
+   * or would get, in that workspace. A folder that only has a `draft/` in it is not known to be the script's, so it is
+   * never the one: a pull into it would replace files that are nobody's copy of the script.
    * @lastreviewed null
    */
   private async folderFor(
@@ -353,7 +374,8 @@ export class ScriptService {
   ): Promise<ScriptFolderTarget> {
     const U = await parser.getU();
     const within = path.relative(path.resolve(workspacePath), place.draftPath);
-    if (within.split(path.sep)[0] !== ".." && !path.isAbsolute(within)) {
+    const isTheScripts = place.repo !== null || place.U === U;
+    if (isTheScripts && within.split(path.sep)[0] !== ".." && !path.isAbsolute(within)) {
       return { U, rootPath: place.rootPath, draftPath: place.draftPath, inShape: place.U === U };
     }
     return this.workspaceFolder(parser, U, workspacePath);
@@ -382,12 +404,12 @@ export class ScriptService {
   /**
    * The workspace to give a command on a local path so that it works in the script's own folder: the parent of the
    * org folder, or the folder around the script when it is in no org folder.
-   * @returns `null` when the path is in no script's folder
+   * @returns `null` when the path is in no script's folder, or in one that only has a `draft/` no script is known for
    * @lastreviewed null
    */
   async workspaceOf(filePath: string): Promise<string | null> {
     const place = await scriptPlaceOf(this.ctx, filePath);
-    if (!place) {
+    if (!place || (place.repo === null && place.U === null)) {
       return null;
     }
     const around = path.dirname(place.rootPath ?? place.draftPath);
@@ -525,9 +547,10 @@ export class ScriptService {
       this.ctx.prompt.error("No formula URL provided");
       return null;
     }
-    this.ctx.logger.info(`Pulling script from ${formulaUrl} into ${opts.workspacePath}`);
+    const filesUrl = await this.filesUrlFrom(formulaUrl, opts.host);
+    this.ctx.logger.info(`Pulling script from ${filesUrl} into ${opts.workspacePath}`);
 
-    const parser = this.createParser(await this.filesUrlFrom(formulaUrl, opts.host));
+    const parser = this.createParser(filesUrl);
     return this.pullInto(await this.workspaceFolder(parser, await parser.getU(), opts.workspacePath), parser, opts);
   }
 
@@ -568,10 +591,10 @@ export class ScriptService {
       return null;
     }
     const cloned = await clonedScriptAt(this.ctx, draftPath);
-    if (cloned && cloned.key.toCompoundId() !== script.toCompoundId()) {
+    if (cloned && (cloned.key.toCompoundId() !== script.toCompoundId() || (await this.orgAt(cloned.origin)) !== U)) {
       this.ctx.prompt.error(
         `Pull aborted: the script "${await parser.getPlatformName()}" (${script.toCompoundId()}) goes into the folder ` +
-          `"${scriptName}", which holds a git clone of script ${cloned.key.toCompoundId()}. Nothing was changed. ` +
+          `"${scriptName}", which holds a git clone of ${cloned.origin}/git/${cloned.key.toCompoundId()}. Nothing was changed. ` +
           `Move that folder, then pull again.`
       );
       return null;
@@ -648,6 +671,8 @@ export class ScriptService {
           }
           await file.download(parser, {
             overwriteLocal: opts.overwriteLocalPaths?.includes(entry.downstairsPath) ?? false,
+            // Outside the folders a pull makes, a `.gitignore` nothing is recorded about may be the user's own.
+            keepUnrecorded: !folder.inShape && path.basename(ultimatePath) === SpecialFiles.GITIGNORE,
             onLocalKept: (fsPath) => keptLocalPaths.push(fsPath),
           });
         }

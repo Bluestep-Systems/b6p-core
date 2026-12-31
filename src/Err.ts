@@ -907,14 +907,14 @@ export namespace Err {
   }
 
   /**
-   * A script's folder holds a clone of another script than the one that was pulled into it. Nothing was sent or
-   * changed.
+   * A script's folder holds a clone of another script than the folder is for: another id, or the same id in another
+   * org. Nothing was sent or changed.
    * @lastreviewed null
    */
   export class ScriptMismatchError extends Error {
     /**
-     * @param cloned The id of the script the folder's git clone is of
-     * @param recorded The id of the script the stored metadata has for the folder
+     * @param cloned The clone URL of the script the folder's git clone is of
+     * @param recorded What the folder is for: the script pulled into it and its org, or the org alone
      * @lastreviewed null
      */
     constructor(
@@ -922,10 +922,7 @@ export namespace Err {
       readonly cloned: string,
       readonly recorded: string
     ) {
-      super(
-        `The git clone in ${path} is of script ${cloned}, but script ${recorded} was pulled into that folder. ` +
-          `Nothing was changed`
-      );
+      super(`The git clone in ${path} is of ${cloned}, but the folder is for ${recorded}. Nothing was changed`);
       this.name = "ScriptMismatchError";
     }
   }
