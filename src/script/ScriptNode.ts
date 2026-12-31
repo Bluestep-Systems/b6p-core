@@ -38,7 +38,7 @@ export abstract class ScriptNode implements ScriptPathElement {
     public readonly downstairsUri: B6PUri,
     scriptRoot: ScriptRoot
   ) {
-    this.parser = new DownstairsPathParser(downstairsUri.fsPath);
+    this.parser = new DownstairsPathParser(downstairsUri.fsPath, scriptRoot.known);
     this.scriptRoot = scriptRoot;
   }
 

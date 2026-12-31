@@ -4,7 +4,7 @@ import type { ScriptContext } from "./ScriptContext";
 import { ScriptFile } from "./ScriptFile";
 import { ScriptFolder } from "./ScriptFolder";
 import type { ScriptNode } from "./ScriptNode";
-import { ScriptRoot } from "./ScriptRoot";
+import { ScriptRoot, type KnownScript } from "./ScriptRoot";
 import { TsConfig } from "./TsConfig";
 
 /**
@@ -65,9 +65,13 @@ export class ScriptFactory {
     return new ScriptFile(uri, scriptRoot ?? this.createScriptRoot(uri));
   }
 
-  createScriptRoot(uriSupplier: (() => B6PUri) | B6PUri): ScriptRoot {
+  /**
+   * @param known The script, for a folder that is not under `U######/<script>` (see {@link KnownScript})
+   * @lastreviewed null
+   */
+  createScriptRoot(uriSupplier: (() => B6PUri) | B6PUri, known?: KnownScript): ScriptRoot {
     const uri = uriSupplier instanceof Function ? uriSupplier() : uriSupplier;
-    return new ScriptRoot(uri, this.ctx);
+    return new ScriptRoot(uri, this.ctx, known);
   }
 
   createTsConfig(uriSupplier: (() => B6PUri) | B6PUri, scriptRoot?: ScriptRoot): TsConfig {

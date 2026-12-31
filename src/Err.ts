@@ -881,6 +881,55 @@ export namespace Err {
     }
   }
 
+  /**
+   * A script was named by its id alone, with nothing that says which site it is on.
+   * @lastreviewed null
+   */
+  export class ScriptSiteMissingError extends UrlParsingError {
+    constructor(readonly id: string) {
+      super(`${id} is a script's id, which does not say which site the script is on`);
+      this.name = "ScriptSiteMissingError";
+    }
+  }
+
+  /**
+   * A local path is in no script's folder. Nothing was sent or changed.
+   * @lastreviewed null
+   */
+  export class ScriptFolderNotFoundError extends Error {
+    constructor(readonly path: string) {
+      super(
+        `${path} is not in a script's folder. Expected a git clone of a script's draft, in any folder, or a path like ` +
+          `U######/<script>/draft`
+      );
+      this.name = "ScriptFolderNotFoundError";
+    }
+  }
+
+  /**
+   * A script's folder holds a clone of another script than the one that was pulled into it. Nothing was sent or
+   * changed.
+   * @lastreviewed null
+   */
+  export class ScriptMismatchError extends Error {
+    /**
+     * @param cloned The id of the script the folder's git clone is of
+     * @param recorded The id of the script the stored metadata has for the folder
+     * @lastreviewed null
+     */
+    constructor(
+      readonly path: string,
+      readonly cloned: string,
+      readonly recorded: string
+    ) {
+      super(
+        `The git clone in ${path} is of script ${cloned}, but script ${recorded} was pulled into that folder. ` +
+          `Nothing was changed`
+      );
+      this.name = "ScriptMismatchError";
+    }
+  }
+
   // Gateway (web-global) errors
 
   /**

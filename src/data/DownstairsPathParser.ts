@@ -16,7 +16,34 @@ export class DownstairsPathParser {
   public readonly prependingPath: string;
   public readonly scriptName: string;
 
-  constructor(readonly rawPath: string) {
+  /**
+   * @param known The script's folder and org, for a script whose folder is not under `U######/<script>`: the path is
+   *   then read from that folder down.
+   * @lastreviewed null
+   */
+  constructor(
+    readonly rawPath: string,
+    known?: { readonly rootPath: string; readonly U: string }
+  ) {
+    if (known) {
+      const [first, ...below] = path
+        .relative(known.rootPath, rawPath)
+        .split(path.sep)
+        .filter((s) => s !== "");
+      this.U = known.U;
+      this.prependingPath = path.dirname(known.rootPath);
+      this.scriptName = path.basename(known.rootPath);
+      if (first === undefined || first === SpecialFiles.GITIGNORE) {
+        this.type = first === undefined ? "root" : "metadata";
+        this.rest = "";
+      } else if (first === FolderNames.DRAFT || first === FolderNames.DECLARATIONS || first === FolderNames.SNAPSHOT) {
+        this.type = first;
+        this.rest = below.join(path.sep);
+      } else {
+        throw new Err.InvalidUriStructureError(`Invalid type segment: ${first} in ${rawPath}`);
+      }
+      return;
+    }
     // Derive the real filesystem root: "/" on POSIX, "C:\\" (or a UNC share root) on Windows, and ""
     // for relative paths. Strip it before splitting so the drive letter is never treated as a path
     // segment — otherwise a bogus separator gets prepended before "C:" on Windows (mangling the root).

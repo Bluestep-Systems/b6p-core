@@ -16,6 +16,7 @@ import type { ScriptContext } from "./ScriptContext";
 import type { FileSystem } from "../providers";
 import { resolveGitIdentity } from "./GitIdentity";
 import { pushDraft, type LastSyncedLookup, type PublishRefusal } from "./GitSync";
+import { shapeOf } from "./ScriptPlace";
 import type { ScriptRoot } from "./ScriptRoot";
 import { typeCheckErrorsOf, type TypeCheckError } from "./ServerCompile";
 
@@ -43,12 +44,12 @@ async function flattenDirectory(dirPath: string, fs: FileSystem): Promise<string
 /**
  * The hashes a pre-git push or pull recorded for the files of a draft folder, as the lookup the git side uses to tell a
  * local edit from a platform change in a folder that has no repository yet.
- * @param scriptRoot The script whose metadata holds the records
+ * @param scriptRoot The script whose metadata holds the records; `null` for a folder that has none
  * @param draftPath The draft folder the records' paths are under
  * @lastreviewed null
  */
-export async function legacySyncRecords(scriptRoot: ScriptRoot, draftPath: string): Promise<LastSyncedLookup> {
-  const metadata = await scriptRoot.getMetaData();
+export async function legacySyncRecords(scriptRoot: ScriptRoot | null, draftPath: string): Promise<LastSyncedLookup> {
+  const metadata = await scriptRoot?.getMetaData();
   const records = new Map((metadata?.pushPullRecords ?? []).map((r) => [r.downstairsPath, r.lastVerifiedHash]));
   return async (relative) =>
     records.get(B6PUri.fromFsPath(path.join(draftPath, ...relative.split("/"))).fsPath) ?? null;
@@ -296,6 +297,7 @@ function notPushed(route: PushRoute | null): PushResult {
  *
  * Before anything is pushed, one confirmation covers every platform file the push would overwrite; declining stops the
  * push with nothing sent.
+ * @param opts.draftPath The draft folder, when it is not `<rootPath>/draft` (a clone of the draft alone)
  * @param opts.overwrite Draft-relative paths whose overwrite the caller confirms up front, so the
  *   push doesn't ask about them (e.g. a consumer's flag, after the user approved the files a
  *   declined push listed). Other at-risk files still ask.
@@ -312,6 +314,7 @@ export async function executePush(opts: {
   ctx: ScriptContext;
   targetUrl: string;
   rootPath: string;
+  draftPath?: string;
   snapshot: boolean;
   message?: string;
   overwrite?: string[];
@@ -323,7 +326,7 @@ export async function executePush(opts: {
 }): Promise<PushResult> {
   const { ctx, targetUrl, rootPath, snapshot, message, overwrite } = opts;
   const { fs, prompt, logger, sessionManager } = ctx;
-  const draftPath = path.join(rootPath, FolderNames.DRAFT);
+  const draftPath = opts.draftPath ?? path.join(rootPath, FolderNames.DRAFT);
 
   const draftUri = B6PUri.fromFsPath(draftPath);
   if (!(await fs.exists(draftUri))) {
@@ -337,10 +340,10 @@ export async function executePush(opts: {
 
   // Build a parser from the target URL so the ScriptRoot can resolve the script's identity.
   const parser = new ScriptUrlParser(targetUrl, sessionManager, logger, prompt);
-  const factory = new ScriptFactory(ctx);
-  const rootUri = B6PUri.fromFsPath(rootPath).asDirectory();
-  const scriptRoot = factory.createScriptRoot(rootUri);
-  scriptRoot.withParser(parser);
+  // Only a folder under `U######/<script>` can hold a draft from before git, with records of what was last synced.
+  const scriptRoot = shapeOf(rootPath)
+    ? new ScriptFactory(ctx).createScriptRoot(B6PUri.fromFsPath(rootPath).asDirectory())
+    : null;
 
   const allFiles = await flattenDirectory(draftPath, fs);
   logger.info(`Found ${allFiles.length} files in draft folder`);

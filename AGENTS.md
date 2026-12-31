@@ -296,6 +296,10 @@ the root `.gitignore` do). Rules that bind changes here:
   credentials when one is. Never send the token with that request, and let only a 404 stop the switch.
 - **A script's folder name is `localFolderName` of its platform name, or the folder it is already in**
   (`ScriptService.folderNameOf`); the metadata always has the folder's name. Never build the path from the platform name.
+- **Which script a local path belongs to is `scriptPlaceOf`'s answer** (`script/ScriptPlace.ts`): the `origin` of the
+  clone the path is in, then the `U######/<script>` shape with its metadata. Never parse a path for it elsewhere, and
+  never take one over the other when they disagree (`Err.ScriptMismatchError`). An origin is trusted only as
+  `parseCloneOrigin` takes it (a script's repo, over https): the stored token is sent to its site.
 - **The fast-forward to the build commit never loses a local edit** (`ScriptRepo.fastForwardToBuild`): it updates the
   working tree and index for exactly the paths the build changed, and moves the draft ref only after that succeeded.
   A local copy matching neither side (an edit, an untracked or ignored file) stops it with nothing changed
