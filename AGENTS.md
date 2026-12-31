@@ -261,7 +261,7 @@ Subsystems under `src/`: `auth/` (`BearerAuthProvider`), `session/` (`SessionMan
 CSRF, cookies, retry), `network/`, `script/` (`ScriptService`, the script tree, `GitSync` push/pull/audit of the draft
 as a git working tree, `GitIdentity` commit authors, `ServerCompile` reading the platform's build diagnostics),
 `schema/` (`SchemaService`, `core.schema`: super-only schema apply over the org's `/gql`, `SchemaContext` extends `PlatformContext`),
-`component/` (`ComponentService`, `core.component`: custom-component build, build status and publish over the org's `/gql`, `ComponentContext` extends `PlatformContext`),
+`component/` (`ComponentService`, `core.component`: create, list and update of custom components, and their build, build status and publish, over the org's `/gql`; a create or an update is sent once, and an answer that does not tell is `ComponentOutcomeUnknownError`, never a refusal, `ComponentContext` extends `PlatformContext`),
 `secrets/` (`SecretsService`, `SecretsClient`, `core.secrets`: tenant secrets over a tenant's `/api/v1/secrets` with the stored token as bearer, `SecretsContext` extends `PlatformContext`),
 `gateway/` (`GatewayService`, `GatewayClient`, `GatewayGit`, `GatewayTokenService`, `GatewaySignInService`,
 `GatewayMarketplace`, `GatewayKb` — web-global's gateway over the stored platform token, device sign-in, pure-JS git through it, the caller's own token

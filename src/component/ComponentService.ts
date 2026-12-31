@@ -82,15 +82,78 @@ export interface ComponentBuildOptions {
   signal?: AbortSignal;
 }
 
+/**
+ * The texts of a component's catalog row: what people and the Build assistant read about it. A publish does not
+ * copy them from the repo.
+ * @lastreviewed null
+ */
+export interface ComponentCatalogFields {
+  /** The name people see, e.g. `Revenue Tile` @lastreviewed null */
+  displayName: string;
+  /** One line about the component @lastreviewed null */
+  summary: string;
+  /** The longer text @lastreviewed null */
+  description: string;
+  /** Short "use this when" lines @lastreviewed null */
+  useCases: string[];
+}
+
+/**
+ * Options of {@link ComponentService.create}.
+ * @lastreviewed null
+ */
+export interface ComponentCreateOptions extends ComponentCatalogFields {
+  /** The org to create it in, `https://<host>` @lastreviewed null */
+  origin: string;
+  /** The name of its git repo. It cannot be changed later @lastreviewed null */
+  repoName: string;
+}
+
+/**
+ * Options of {@link ComponentService.update}: the component, and the catalog fields to change. A field left out
+ * stays as it is; `useCases` replaces the whole list.
+ * @lastreviewed null
+ */
+export interface ComponentUpdateOptions extends Partial<ComponentCatalogFields> {
+  /** The component's git repo URL @lastreviewed null */
+  repoUrl: string;
+}
+
+/**
+ * One component as the tenant's catalog has it.
+ * @lastreviewed null
+ */
+export interface ComponentRecord {
+  /** The catalog id (`<n>___<n>`) @lastreviewed null */
+  id: string;
+  displayName: string | null;
+  repoName: string | null;
+  /** The clone URL the platform gives; null while the component has no repo @lastreviewed null */
+  repoUrl: string | null;
+  summary: string | null;
+  description: string | null;
+  useCases: string[];
+}
+
 /** A catalog row from the tenant's custom-component catalog. @lastreviewed null */
 interface CatalogEntry {
   topId: string;
   repoName: string | null;
 }
 
+/** A catalog row as {@link RECORD_FIELDS} asks for it. @lastreviewed null */
+interface RecordRow extends CatalogEntry {
+  displayName?: string | null;
+  gitCloneUrl?: string | null;
+  summary?: string | null;
+  description?: string | null;
+  useCases?: string[] | null;
+}
+
 /** One entry of a GraphQL response's `errors`, as far as this service reads it. @lastreviewed null */
 interface GqlErrorEntry {
   message?: string;
+  path?: unknown;
   extensions?: { code?: string; classification?: string };
 }
 
@@ -98,6 +161,8 @@ interface GqlErrorEntry {
 interface GqlEnvelope<T> {
   data?: T | null;
   errors?: GqlErrorEntry[];
+  /** `committed: false` when the platform rolled the request's transaction back @lastreviewed null */
+  extensions?: { bluestepTransaction?: { committed?: unknown } };
 }
 
 /** The selection set requested for every `ComponentBuildStatus` answer. @lastreviewed null */
@@ -105,18 +170,46 @@ const BUILD_STATUS_FIELDS = `buildId ref sha state
   diagnostics { severity file line column message }
   log entryUrl queuedAt finishedAt componentRowVersion`;
 
+/** The selection set requested for every {@link ComponentRecord}. @lastreviewed null */
+const RECORD_FIELDS = "topId displayName repoName gitCloneUrl summary description useCases";
+
+/**
+ * The error codes the platform gives a create or an update it refused before committing anything. `INTERNAL` is left
+ * out on purpose: by itself, an unexpected server error says nothing certain about the write.
+ * @lastreviewed null
+ */
+const REFUSAL_CODES: ReadonlySet<string> = new Set([
+  "FORBIDDEN",
+  "UNAUTHENTICATED",
+  "NOT_FOUND",
+  "PRECONDITION",
+  "DUPLICATE",
+  "CONCURRENT_MODIFICATION",
+  "InvalidSyntax",
+  "ValidationError",
+]);
+
+/**
+ * The platform's two refusals of a repo name another component has: the same name, and one that differs only in `.`,
+ * `-` and `_`. Both come with the code `PRECONDITION` and no reason, so the words are what tells them apart.
+ * @lastreviewed null
+ */
+const NAME_TAKEN = /already used by another component|collides with an existing component/i;
+
 /** What a component repo URL looks like, for the refusals that name it. @lastreviewed null */
 const EXPECTED_URL = "https://<host>/git/component/<name>.git";
 
 /**
- * Custom-component build and publish operations against the platform's GraphQL
- * surface: submit a build (`buildCustomComponent`), read a build's state
+ * Custom-component operations against the platform's GraphQL surface: create a
+ * component with its repo (`createCustomComponent`), list the catalog
+ * (`customComponents`), change the catalog fields (`updateCustomComponent`),
+ * submit a build (`buildCustomComponent`), read a build's state
  * (`customComponentBuild`), and publish the current draft
  * (`publishCustomComponent`). The platform owns every gate — this service sends
  * the operation and reports what came back; it never builds or validates
  * locally.
  *
- * A component is addressed by its git repo URL
+ * An existing component is addressed by its git repo URL
  * (`https://<host>/git/component/<name>.git`): the origin names the tenant, the
  * repo name is resolved to the component's catalog id through the
  * `customComponents` query on first use and cached for the lifetime of this
@@ -185,6 +278,92 @@ export class ComponentService {
       throw new Err.ComponentUrlError(`Not a component repo URL: ${shown} (expected ${EXPECTED_URL})`);
     }
     return { origin: url.origin, repoName: match[1] };
+  }
+
+  /**
+   * Create a component and its git repo, and return its catalog row. The platform checks the name and the caller's
+   * permission, and undoes the row when the repo cannot be made. The repo starts with the platform's own scaffold on
+   * `draft`.
+   *
+   * The request is sent once, never repeated: a second one after a lost answer would meet the first one's name.
+   * @throws Err.ComponentNameTakenError when another component has the name; no other name is tried
+   * @throws Err.ComponentOperationError when the platform refused for another reason; nothing was created
+   * @throws Err.ComponentOutcomeUnknownError when the answer does not tell; {@link list} does
+   * @throws Err.ComponentUrlError when `origin` is not an https origin
+   * @lastreviewed null
+   */
+  async create(opts: ComponentCreateOptions): Promise<ComponentRecord> {
+    const origin = ComponentService.requireOrigin(opts.origin);
+    const { repoName, displayName, summary, description, useCases } = opts;
+    let created: ComponentRecord;
+    try {
+      created = await this.writeOnce(
+        origin,
+        "create",
+        repoName,
+        "createCustomComponent",
+        `mutation Create($inputs: [CreateCustomComponentInput!]!) { createCustomComponent(inputs: $inputs) { ${RECORD_FIELDS} } }`,
+        { displayName, repoName, summary, description, useCases, provisionRepo: true }
+      );
+    } catch (e) {
+      if (e instanceof Err.ComponentOperationError && e.messages.some((m) => NAME_TAKEN.test(m))) {
+        throw new Err.ComponentNameTakenError(redactTokenShapes(repoName), e.messages, e.codes);
+      }
+      throw e;
+    }
+    this.idCache.set(`${origin}|${repoName}`, created.id);
+    return created;
+  }
+
+  /**
+   * The components of the tenant's catalog that the caller may see, in the platform's order (by name). With `name`,
+   * only those whose repo name or display name contains it, in any case and with blanks, `.`, `-` and `_` alike: the
+   * platform takes two repo names that differ only in those for the same.
+   * @throws Err.ComponentUrlError when `origin` is not an https origin
+   * @lastreviewed null
+   */
+  async list(opts: { origin: string; name?: string }): Promise<ComponentRecord[]> {
+    const origin = ComponentService.requireOrigin(opts.origin);
+    const rows = await this.fetchCatalog<RecordRow>(origin, RECORD_FIELDS);
+    const records = rows.map((row) => ComponentService.toRecord(row));
+    if (opts.name === undefined) {
+      return records;
+    }
+    const wanted = ComponentService.foldName(opts.name);
+    return records.filter((r) =>
+      [r.repoName, r.displayName].some((n) => n !== null && ComponentService.foldName(n).includes(wanted))
+    );
+  }
+
+  /**
+   * Change the catalog fields of a component and return its row as the platform now has it. The write carries the
+   * version of the row read just before it, so the platform refuses it (`CONCURRENT_MODIFICATION`) when someone else
+   * wrote the row in between.
+   *
+   * The write is sent once, never repeated. Only `ComponentOutcomeUnknownError` leaves the outcome open: every other
+   * error, those of the read before the write included, means that nothing was changed.
+   * @throws Err.ComponentNotFoundError when the repo name is not in the catalog
+   * @throws Err.ComponentOperationError when the platform refused, or the read's answer was malformed
+   * @throws Err.ComponentHttpError when the read got no GraphQL answer
+   * @throws Err.ComponentOutcomeUnknownError when the write's answer does not tell; {@link list} does
+   * @lastreviewed null
+   */
+  async update(opts: ComponentUpdateOptions): Promise<ComponentRecord> {
+    const { origin, repoName } = ComponentService.parseRepoUrl(opts.repoUrl);
+    const rows = await this.fetchCatalog<CatalogEntry & { rowVersion?: number }>(origin, "topId repoName rowVersion");
+    const row = ComponentService.requireRow(rows, repoName);
+    if (typeof row.rowVersion !== "number") {
+      throw new Err.ComponentOperationError([`The platform's catalog row for ${repoName} carries no version`]);
+    }
+    const { displayName, summary, description, useCases } = opts;
+    return this.writeOnce(
+      origin,
+      "update",
+      repoName,
+      "updateCustomComponent",
+      `mutation Update($inputs: [UpdateCustomComponentInput!]!) { updateCustomComponent(inputs: $inputs) { ${RECORD_FIELDS} } }`,
+      { topId: row.topId, expectedVersion: row.rowVersion, displayName, summary, description, useCases }
+    );
   }
 
   /**
@@ -274,44 +453,126 @@ export class ComponentService {
    * @lastreviewed null
    */
   async resolveComponentId(ref: ComponentRef): Promise<string> {
-    // This is a public entry point that takes the ref directly, so what parseRepoUrl guarantees the other
-    // operations is re-established here: https only (a plaintext origin would carry the session's token in the
-    // clear), and the bare origin, with no user name, password or path. The value is not quoted in the refusal.
-    let origin: string;
-    try {
-      const url = new URL(ref.origin);
-      if (url.protocol !== "https:") {
-        throw new Error("not https");
-      }
-      origin = url.origin;
-    } catch {
-      throw new Err.ComponentUrlError("Not a component origin (expected https://<host>)");
-    }
+    const origin = ComponentService.requireOrigin(ref.origin);
     const cacheKey = `${origin}|${ref.repoName}`;
     const cached = this.idCache.get(cacheKey);
     if (cached) {
       return cached;
     }
-    const catalog = ComponentService.requireResult(
-      "customComponents",
-      (
-        await this.gql<{ customComponents: CatalogEntry[] }>(
-          origin,
-          `query Catalog { customComponents { topId repoName } }`,
-          {}
-        )
-      ).customComponents
-    );
-    const hit = catalog.find((c) => c.repoName === ref.repoName);
-    if (!hit) {
-      const known = catalog.map((c) => c.repoName).filter((n): n is string => typeof n === "string");
-      throw new Err.ComponentNotFoundError(ref.repoName, known);
-    }
-    if (typeof hit.topId !== "string" || hit.topId === "") {
-      throw new Err.ComponentOperationError([`The platform's catalog row for ${ref.repoName} carries no id`]);
-    }
+    const hit = ComponentService.requireRow(await this.fetchCatalog(origin, "topId repoName"), ref.repoName);
     this.idCache.set(cacheKey, hit.topId);
     return hit.topId;
+  }
+
+  /**
+   * The bare https origin of a value a public method takes directly, which re-establishes what
+   * {@link parseRepoUrl} guarantees the other operations: https only (a plaintext origin would carry the session's
+   * token in the clear), with no user name, password or path. The value is not quoted in the refusal.
+   * @throws Err.ComponentUrlError when it is not an https URL
+   * @lastreviewed null
+   */
+  private static requireOrigin(value: string): string {
+    try {
+      const url = new URL(value);
+      if (url.protocol === "https:") {
+        return url.origin;
+      }
+    } catch {
+      // Not a URL: refused below, like a URL of another scheme.
+    }
+    throw new Err.ComponentUrlError("Not a component origin (expected https://<host>)");
+  }
+
+  /** The tenant's catalog, each row with `fields`. @lastreviewed null */
+  private async fetchCatalog<R extends CatalogEntry = CatalogEntry>(origin: string, fields: string): Promise<R[]> {
+    const data = await this.gql<{ customComponents: R[] }>(
+      origin,
+      `query Catalog { customComponents { ${fields} } }`,
+      {}
+    );
+    return ComponentService.requireResult("customComponents", data.customComponents);
+  }
+
+  /**
+   * The catalog row of exactly this repo name, with an id.
+   * @throws Err.ComponentNotFoundError naming the repo names that do exist
+   * @lastreviewed null
+   */
+  private static requireRow<R extends CatalogEntry>(catalog: readonly R[], repoName: string): R {
+    const hit = catalog.find((c) => c.repoName === repoName);
+    if (!hit) {
+      const known = catalog.map((c) => c.repoName).filter((n): n is string => typeof n === "string");
+      throw new Err.ComponentNotFoundError(repoName, known);
+    }
+    if (typeof hit.topId !== "string" || hit.topId === "") {
+      throw new Err.ComponentOperationError([`The platform's catalog row for ${repoName} carries no id`]);
+    }
+    return hit;
+  }
+
+  /**
+   * A catalog row as this service hands it out.
+   * @throws Err.ComponentOperationError when the row has no id
+   * @lastreviewed null
+   */
+  private static toRecord(row: RecordRow | null | undefined): ComponentRecord {
+    if (typeof row?.topId !== "string" || row.topId === "") {
+      throw new Err.ComponentOperationError(["The platform answered a component with no id"]);
+    }
+    return {
+      id: row.topId,
+      displayName: row.displayName ?? null,
+      repoName: row.repoName ?? null,
+      repoUrl: row.gitCloneUrl ?? null,
+      summary: row.summary ?? null,
+      description: row.description ?? null,
+      useCases: row.useCases ?? [],
+    };
+  }
+
+  /** A name as {@link list} compares it. @lastreviewed null */
+  private static foldName(name: string): string {
+    return name.replace(/[\s.-]/g, "_").toLowerCase();
+  }
+
+  /**
+   * Send one create or update of one component, once, and read the row it answers.
+   *
+   * What fails before it is sent (no sign-in, no connection) is thrown as it is. After that only a refusal that is
+   * certain to have written nothing is thrown as the platform's; everything else is an unknown outcome.
+   * @param field The mutation's root field, which answers a list of one row
+   * @param input The one entry of the mutation's `$inputs`
+   * @lastreviewed null
+   */
+  private async writeOnce(
+    origin: string,
+    operation: "create" | "update",
+    repoName: string,
+    field: string,
+    query: string,
+    input: Record<string, unknown>
+  ): Promise<ComponentRecord> {
+    await this.warmUp(origin);
+    try {
+      const data = await this.post<Record<string, RecordRow[] | null | undefined>>(
+        origin,
+        query,
+        { inputs: [input] },
+        0,
+        true
+      );
+      return ComponentService.toRecord(ComponentService.requireResult(field, data[field])[0]);
+    } catch (e) {
+      if (e instanceof Err.ComponentOperationError && e.nothingWritten) {
+        throw e;
+      }
+      throw new Err.ComponentOutcomeUnknownError(
+        operation,
+        redactTokenShapes(repoName),
+        ComponentService.firstLine(e),
+        e
+      );
+    }
   }
 
   /**
@@ -405,17 +666,17 @@ export class ComponentService {
   }
 
   /**
-   * POST one GraphQL operation to the origin's `/gql` through the managed
-   * session (`csrfFetch`) and return its `data`.
-   *
-   * The body is read before the status: the platform sends its GraphQL errors
-   * with a non-200 status too (an internal error is a 500 with `errors`), and
-   * those are the platform's answer, not a transport failure.
-   * @param retries Passed to the session manager's retrying fetch; `0` for a request that must not be repeated
-   * after a failure (`csrfFetch` still sends once more a request the server refused as anonymous: it did not run)
-   * @throws Err.ComponentOperationError with the platform's messages and codes on any GraphQL error, and with this
-   * client's own diagnosis on a 200 that is no GraphQL answer
-   * @throws Err.ComponentHttpError on a non-OK answer that carries no GraphQL errors
+   * Sign in when the session has expired, before a request that must not be repeated: it cannot lean on
+   * `csrfFetch`'s retry to recover a stale session, and fetching the CSRF token first logs in, so the one POST
+   * finds a live session.
+   * @lastreviewed null
+   */
+  private async warmUp(origin: string): Promise<void> {
+    await this.ctx.sessionManager.fetch(new URL(ApiEndpoints.CSRF_TOKEN, origin));
+  }
+
+  /**
+   * {@link post}, after {@link warmUp} for a request that must not be repeated (`retries` 0).
    * @lastreviewed null
    */
   private async gql<T>(
@@ -425,10 +686,34 @@ export class ComponentService {
     retries?: number
   ): Promise<T> {
     if (retries === 0) {
-      // A request that must not be repeated cannot lean on csrfFetch's retry to recover a stale session. Fetching
-      // the CSRF token first logs in when the session has expired, so the one POST finds a live session.
-      await this.ctx.sessionManager.fetch(new URL(ApiEndpoints.CSRF_TOKEN, origin));
+      await this.warmUp(origin);
     }
+    return this.post<T>(origin, query, variables, retries);
+  }
+
+  /**
+   * POST one GraphQL operation to the origin's `/gql` through the managed
+   * session (`csrfFetch`) and return its `data`.
+   *
+   * The body is read before the status: the platform sends its GraphQL errors
+   * with a non-200 status too (an internal error is a 500 with `errors`), and
+   * those are the platform's answer, not a transport failure.
+   * @param retries Passed to the session manager's retrying fetch; `0` for a request that must not be repeated
+   * after a failure (`csrfFetch` still sends once more a request the server refused as anonymous: it did not run)
+   * @param rowWrite Whether the operation only writes catalog rows, in the request's one transaction, so that a refusal
+   * means nothing was written. Never for a publish: it moves a git branch first, and can be refused after that
+   * @throws Err.ComponentOperationError with the platform's messages and codes on any GraphQL error, and with this
+   * client's own diagnosis on a 200 that is no GraphQL answer
+   * @throws Err.ComponentHttpError on a non-OK answer that carries no GraphQL errors
+   * @lastreviewed null
+   */
+  private async post<T>(
+    origin: string,
+    query: string,
+    variables: Record<string, unknown>,
+    retries?: number,
+    rowWrite = false
+  ): Promise<T> {
     const response = await this.ctx.sessionManager.csrfFetch(
       new URL(ApiEndpoints.GQL, origin),
       {
@@ -460,7 +745,14 @@ export class ComponentService {
       const codes = envelope.errors
         .map((e) => e?.extensions?.code ?? e?.extensions?.classification)
         .filter((c): c is string => typeof c === "string");
-      throw new Err.ComponentOperationError(messages, { fromPlatform: true, codes: [...new Set(codes)] });
+      throw new Err.ComponentOperationError(messages, {
+        fromPlatform: true,
+        codes: [...new Set(codes)],
+        nothingWritten:
+          rowWrite &&
+          (envelope.extensions?.bluestepTransaction?.committed === false ||
+            envelope.errors.every((e) => ComponentService.isRefusal(e))),
+      });
     }
     if (!response.ok) {
       throw new Err.ComponentHttpError(response.status, redactTokenShapes(text.slice(0, 300)));
@@ -476,6 +768,17 @@ export class ComponentService {
       throw new Err.ComponentOperationError(["The platform answered neither data nor errors"]);
     }
     return envelope.data;
+  }
+
+  /**
+   * Whether one GraphQL error is a refusal of the whole operation, made before anything was committed. An error whose
+   * `path` goes below the root field is about reading the result, which comes after the write.
+   * @lastreviewed null
+   */
+  private static isRefusal(e: GqlErrorEntry | null | undefined): boolean {
+    const code = e?.extensions?.code ?? e?.extensions?.classification;
+    const belowRoot = Array.isArray(e?.path) && e.path.length > 1;
+    return typeof code === "string" && REFUSAL_CODES.has(code) && !belowRoot;
   }
 
   /**

@@ -98,7 +98,11 @@ export type {
   BuildState,
   ComponentBuildOptions,
   ComponentBuildStatus,
+  ComponentCatalogFields,
+  ComponentCreateOptions,
+  ComponentRecord,
   ComponentRef,
+  ComponentUpdateOptions,
 } from "./component/ComponentService";
 
 // ─── GitSites ────────────────────────────────────────────────────────
